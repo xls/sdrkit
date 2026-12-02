@@ -232,6 +232,24 @@ fn a_link_is_found_by_the_second_packet_that_agrees_on_the_crc_preset() {
 }
 
 #[test]
+fn a_link_is_found_among_many_weak_readings_that_are_no_packets() {
+    let mut b = Blind::default();
+    assert_eq!(b.take(0.0, &packet(0xAF9A_B4D1, 0x12_3456, 3, 1)), Outcome::Unknown);
+    // 600 readings a second of noise for 5 s, each with its own address and a low signal-to-noise ratio.
+    let mut x = 0x2545_F491u32;
+    for i in 0..3000u32 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let mut p = packet(x | 1, x >> 8, (i % 37) as u8, 1);
+        p.snr_db = 4.0;
+        assert_eq!(b.take(0.001 + f64::from(i) / 600.0, &p), Outcome::Unknown);
+    }
+    assert_eq!(b.take(5.1, &packet(0xAF9A_B4D1, 0x12_3456, 9, 5)), Outcome::Good { first: true });
+    assert_eq!(b.links().len(), 1);
+}
+
+#[test]
 fn the_interval_and_the_channel_selection_come_from_the_events() {
     // The events of a connection on the channels inside a capture, with one event in ten taken 0.23 ms late (the
     // central's packet missed, the peripheral's taken as the first).
@@ -285,6 +303,11 @@ fn noise_alone_lists_no_connection() {
 
 /// Everything the decoder puts out for `x`, with `helpers` helper threads, as a recording.
 fn outputs(x: &[Complex32], rate: f64, centre: f64, helpers: usize) -> (Vec<Advert>, Vec<LinkNote>, AdvStats) {
+    outputs_in(x, rate, centre, helpers, 65_536)
+}
+
+/// As [`outputs`], with the input in blocks of `block` samples.
+fn outputs_in(x: &[Complex32], rate: f64, centre: f64, helpers: usize, block: usize) -> (Vec<Advert>, Vec<LinkNote>, AdvStats) {
     let mut dec = AdvDecoder::wide();
     dec.attach(&RunContext {
         pool: Pool::new(helpers),
@@ -293,7 +316,7 @@ fn outputs(x: &[Complex32], rate: f64, centre: f64, helpers: usize) -> (Vec<Adve
     dec.configure(&Format::iq(rate, centre, centre)).unwrap();
     let (mut adverts, mut notes, mut stats) = (Vec::new(), Vec::new(), AdvStats::default());
     let mut first = 0u64;
-    for p in x.chunks(65_536) {
+    for p in x.chunks(block) {
         let mut out = Outbox::new(&[Kind::typed::<Advert>(), Kind::typed::<AdvStats>(), Kind::typed::<LinkNote>()]);
         dec.process(p, first, &mut out);
         first += p.len() as u64;
@@ -315,6 +338,33 @@ fn a_recording_gives_the_same_with_any_number_of_helpers_and_never_sheds() {
     assert!(base.2.wide && !base.2.shed);
     for helpers in 1..=4 {
         assert_eq!(outputs(&x, rate, centre, helpers), base, "{helpers} helpers");
+    }
+}
+
+#[test]
+fn the_data_channels_are_received_the_same_in_blocks_of_any_length() {
+    // No primary channel inside: every chain runs only where the burst gate finds power, in pieces that cross the blocks.
+    let (rate, centre) = (12.5e6, 2440e6);
+    let x = signal(&BusyScene::busy(rate, centre), 1.0);
+    // The notes of a block are in time order; a packet read at the end of its piece may come a block later.
+    let packets = |n: &[LinkNote]| -> Vec<(u8, u32, u32, [u8; 2])> {
+        let mut v: Vec<_> = n
+            .iter()
+            .filter_map(|v| match v {
+                LinkNote::Unknown { packet: p, .. } => Some((p.channel, p.access_address, p.crc_init, p.header)),
+                _ => None,
+            })
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    let base = outputs(&x, rate, centre, 0);
+    let want = packets(&base.1);
+    assert!(want.len() > 150, "{}", want.len());
+    for block in [4_096, 30_011, 125_000] {
+        let got = outputs_in(&x, rate, centre, 0, block);
+        assert_eq!(packets(&got.1), want, "{block}");
+        assert_eq!(got.2.per, base.2.per, "{block}");
     }
 }
 

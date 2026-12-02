@@ -466,6 +466,8 @@ pub struct DeviceTable {
     full_aa: bool,
     blind: Blind,
     capture_note: String,
+    /// The capture `capture_note` was written for: centre known, channels, rate.
+    capture_of: (bool, u64, f64),
     quiet: Option<String>,
     now_s: f64,
     live: bool,
@@ -509,6 +511,7 @@ impl Default for DeviceTable {
             full_aa: ACCESS_ADDRESS_FULL.default,
             blind: Blind::default(),
             capture_note: String::new(),
+            capture_of: (false, 0, 0.0),
             quiet: None,
             now_s: 0.0,
             live: false,
@@ -858,9 +861,14 @@ impl DeviceTable {
             self.stats.quiet_reason().map(str::to_owned)
         };
         let quiet = self.quiet.as_deref();
-        self.capture_note.clear();
-        if self.stats.centre_known && self.stats.capture != 0 {
-            self.capture_note = capture_text(self.stats.capture, self.stats.rate_hz);
+        // The text is written again only for another capture: a publish with nothing new allocates nothing.
+        let capture = (self.stats.centre_known, self.stats.capture, self.stats.rate_hz);
+        if capture != self.capture_of {
+            self.capture_of = capture;
+            self.capture_note.clear();
+            if capture.0 && capture.1 != 0 {
+                self.capture_note = capture_text(capture.1, capture.2);
+            }
         }
         let found = self.store.conns.iter().filter(|r| r.record.found).count();
         let conns = self.store.conns.len();

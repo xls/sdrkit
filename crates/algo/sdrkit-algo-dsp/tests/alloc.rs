@@ -1,6 +1,7 @@
 //! Checks that the steady-state paths of the shared DSP types allocate nothing: each is run 1,000 times after its buffers are made,
 //! under an allocator that counts. (The counting allocator needs `unsafe impl GlobalAlloc`; it is defined in this test only.)
 
+use sdrkit_algo_dsp::bandgate::BandGate;
 use sdrkit_algo_dsp::bank::{OverlapSaveBank, PolyphaseBank};
 use sdrkit_algo_dsp::channel::{ChannelConfig, Channelizer};
 use sdrkit_algo_dsp::cic::Cic;
@@ -178,6 +179,13 @@ fn steady_state_paths_do_not_allocate() {
         }
     });
     assert_eq!(n, 0, "polyphase bank");
+    let mut gate = BandGate::new(1e6, &[(-200e3, 50e3), (100e3, 50e3)], 1e-3, 2.5).unwrap();
+    let n = count(|| {
+        for _ in 0..1000 {
+            gate.process(&x[..200], |_, _, _, _| {});
+        }
+    });
+    assert_eq!(n, 0, "band gate");
     let n = count(|| {
         for _ in 0..1000 {
             oout.iter_mut().for_each(|v| v.clear());

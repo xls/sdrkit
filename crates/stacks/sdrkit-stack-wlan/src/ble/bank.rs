@@ -5,9 +5,13 @@
 //! selection algorithm #2 gives from the train's access address and event counter. A secondary channel takes all three PHYs.
 //! The channels of a block are run primary first, so a pointer opens its channel for the same block.
 //!
-//! The wide form ([`AdvDecoder::wide`], the `ble` stack) runs every data channel all the time as well and looks there for
-//! packets of links it does not hold ([`super::blind`]). When live input comes faster than this work, the data channels
-//! go back to the windows of the followed links ([`crate::wifi::shed::Shedder`] decides); a recording never sheds.
+//! The wide form ([`AdvDecoder::wide`], the `ble` stack) receives every data channel as well and looks there for packets
+//! of links it does not hold ([`super::blind`]). A data channel is empty most of the time, so its channelizer and receiver
+//! run only where a burst gate ([`BandGate`]) finds power in the channel alone, and in the windows of the followed links;
+//! between these pieces the receiver pauses and keeps what it knows of the channel's noise. Power in three or more
+//! channels side by side is a wider signal (a Wi-Fi frame) and opens no channel. When live input still comes faster than
+//! this work, the data channels go back to the windows of the followed links alone ([`crate::wifi::shed::Shedder`]
+//! decides); a recording never sheds.
 //! Standard: Bluetooth Core Specification v5.4 Vol 6 Part B clauses 1.4.1, 2.3.4.5, 2.3.4.6, 4.4.2.12 and 4.5.8.3.
 
 use super::adv::{parse_ad, summary};
@@ -15,6 +19,7 @@ use super::conn::Conn;
 use super::follow::start_to_aa_end_s;
 use super::{AdvStats, Advert, LinkNote, PerChannel, HINT_TOLERANCE_HZ, RATE_HZ};
 use crate::wifi::shed::{Shed, Shedder};
+use sdrkit_algo_dsp::bandgate::BandGate;
 use sdrkit_algo_dsp::channel::{ChannelConfig, Channelizer};
 use sdrkit_algo_dsp::fir;
 use sdrkit_core::{Complex32, ConfigError, StageError, Values};
@@ -49,6 +54,27 @@ fn longest_s(phy: Option<Phy>) -> f64 {
 }
 /// The clock drift allowed per second since a train's anchor, s/s (500 ppm on each side).
 const DRIFT: f64 = 1e-3;
+/// Half the width the burst gate measures around a data channel, Hz.
+const GATE_HALF_HZ: f64 = 0.5e6;
+/// The time of one reading of the burst gate, s: under the shortest packet (44 µs on LE 2M).
+const GATE_READING_S: f64 = 32e-6;
+/// A data channel is received where its power is this many times its noise (4 dB): under the least a packet of a link not
+/// held needs in the receiver.
+const GATE_RISE: f64 = 2.5;
+/// A gated channel is received from this long before a burst, s: the start of the filters, and a packet that began in
+/// the reading before.
+const GATE_LEAD_S: f64 = 0.15e-3;
+/// A gated channel is received for this long after a burst, s: the receiver reads a packet when the longest packet its
+/// header may announce is in (2.1 ms on LE 1M).
+const GATE_HANG_S: f64 = 2.2e-3;
+/// Power in this many channels side by side at once is a wider signal (a Wi-Fi frame), or a strong packet that spills
+/// into its neighbours.
+const WIDE_BANDS: usize = 3;
+/// Of such channels, one is received only where it rises this many times (6 dB) above their median: the channel of
+/// the strong packet is, its neighbours are not, and a packet under a wider signal that is weaker cannot be read.
+const WIDE_RISE: f32 = 4.0;
+/// The most pieces of one channel in one block.
+const MAX_SPANS: usize = 64;
 
 /// The level of one channel's own band: the mean power of the channel's samples through a lowpass of 650 kHz, taken on every
 /// fourth sample (a mean power needs no more).
@@ -65,6 +91,12 @@ impl BandLevel {
             sum: 0.0,
             n: 0,
         }
+    }
+
+    /// Counts a power reading of the band.
+    fn add(&mut self, power: f32) {
+        self.sum += f64::from(power);
+        self.n += 1;
     }
 
     fn push(&mut self, x: &[Complex32]) {
@@ -112,15 +144,27 @@ struct Chain {
     buf: Vec<Complex32>,
     /// The channel, or `None` when the centre is not known (a recording: one channel at the tuned frequency).
     channel: Option<u8>,
-    /// Runs all the time (a primary channel, or a data channel of the wide form).
+    /// Runs all the time (a primary channel).
     always: bool,
+    /// A data channel of the wide form: runs where the burst gate found power, and in its windows.
+    gated: bool,
+    /// The pieces the burst gate asks for, as input sample indices (from, to), in order, not yet over.
+    gate: Vec<(u64, u64)>,
+    /// The pieces of the block in work.
+    spans: Vec<(u64, u64)>,
+    /// The input sample index the chain ran up to.
+    upto: u64,
     /// Packets of links not held, since the chain was made.
     unknown: u64,
     /// The absolute input index of the receiver's sample 0, set when the chain starts running.
     start: Option<f64>,
+    /// The same for the piece before a pause, and the receiver's sample count at the end of the pause.
+    before: (f64, u64),
+    /// The receiver starts from nothing with its next piece; otherwise a gated chain pauses between pieces.
+    fresh: bool,
     /// Input samples per output sample.
     ratio: f64,
-    /// The chain ran up to the end of the last block.
+    /// The channelizer and the receiver hold the signal up to `upto`.
     running: bool,
     /// The times (signal s) the chain is open, as (from, to).
     open: Vec<(f64, f64)>,
@@ -129,6 +173,67 @@ struct Chain {
 impl Chain {
     fn open_at(&self, from_s: f64, to_s: f64) -> bool {
         self.always || self.open.iter().any(|&(a, b)| a < to_s && b > from_s)
+    }
+
+    /// The burst gate found power in the reading `from..to` (input sample indices): the piece from `lead` before it to
+    /// `hang` after it is received.
+    fn burst(&mut self, from: u64, to: u64, lead: u64, hang: u64) {
+        let (a, b) = (from.saturating_sub(lead), to + hang);
+        let full = self.gate.len() == MAX_SPANS;
+        match self.gate.last_mut() {
+            Some(l) if a <= l.1 || full => l.1 = l.1.max(b),
+            _ => self.gate.push((a, b)),
+        }
+    }
+
+    /// Sets `spans` to the pieces of the block `first..end` the chain runs, in order and apart. `keep` is the oldest input
+    /// sample still held.
+    fn plan(&mut self, first: u64, end: u64, keep: u64, rate: f64) {
+        self.spans.clear();
+        if self.always {
+            self.spans.push((first, end));
+            return;
+        }
+        if !self.gated {
+            // The windows of a pointer or a link: from the first of them to the end of the block.
+            let (b0, b1) = (first as f64 / rate, end as f64 / rate);
+            let t = self
+                .open
+                .iter()
+                .filter(|&&(a, b)| a < b1 && b > b0)
+                .map(|&(a, _)| a)
+                .fold(f64::INFINITY, f64::min);
+            if t.is_finite() {
+                let from = if self.running && self.upto == first {
+                    first
+                } else {
+                    first + (((t - b0) * rate).max(0.0) as u64).min(end - first)
+                };
+                self.spans.push((from, end));
+            }
+            return;
+        }
+        let low = keep.max(if self.running { self.upto } else { 0 });
+        let windows = self.open.iter().map(|&(a, b)| ((a * rate).max(0.0) as u64, (b * rate).ceil().max(0.0) as u64));
+        for (a, b) in self.gate.iter().copied().chain(windows) {
+            let (a, b) = (a.max(low), b.min(end));
+            if a < b && self.spans.len() < MAX_SPANS {
+                self.spans.push((a, b));
+            }
+        }
+        self.spans.sort_unstable();
+        // Pieces that touch are one.
+        let mut n = 0;
+        for i in 0..self.spans.len() {
+            let (a, b) = self.spans[i];
+            if n > 0 && a <= self.spans[n - 1].1 {
+                self.spans[n - 1].1 = self.spans[n - 1].1.max(b);
+            } else {
+                self.spans[n] = (a, b);
+                n += 1;
+            }
+        }
+        self.spans.truncate(n);
     }
 }
 
@@ -194,6 +299,17 @@ pub struct AdvDecoder {
     capture: u64,
     events: Vec<(f64, u8)>,
     conn_events: Vec<(f64, f64, u8)>,
+    /// The burst gate of the wide form, and the chain of each of its bands.
+    gate: Option<BandGate>,
+    gate_chains: Vec<usize>,
+    /// The input sample index of the gate's sample 0; `None` when the gate starts with the next block.
+    gate_base: Option<u64>,
+    /// The bands of the gate's last reading that wait for the next one, and those a wider signal covered in it.
+    gate_last: (u64, u64),
+    /// The newest input, for a piece that starts before its block; it ends where the last block ended.
+    past: Vec<Complex32>,
+    /// The input samples kept in `past`.
+    keep: usize,
 }
 
 impl Default for AdvDecoder {
@@ -219,6 +335,12 @@ impl Default for AdvDecoder {
             capture: 0,
             events: Vec::new(),
             conn_events: Vec::new(),
+            gate: None,
+            gate_chains: Vec::new(),
+            gate_base: None,
+            gate_last: (0, 0),
+            past: Vec::new(),
+            keep: 0,
         }
     }
 }
@@ -291,7 +413,7 @@ fn asks(a: &Advert, out: &mut Vec<Ask>) {
 }
 
 impl AdvDecoder {
-    /// The wide form: every data channel inside the capture is received all the time (module documentation).
+    /// The wide form: every data channel inside the capture is received as well (module documentation).
     pub fn wide() -> AdvDecoder {
         AdvDecoder {
             wide: true,
@@ -299,7 +421,7 @@ impl AdvDecoder {
         }
     }
 
-    /// Whether the data channels run all the time now.
+    /// Whether every data channel is received now (not only the windows of the followed links).
     fn data_always(&self) -> bool {
         self.wide && !self.shed
     }
@@ -310,14 +432,19 @@ impl AdvDecoder {
             return;
         }
         self.shed = shed;
-        let always = self.data_always();
+        let all = self.data_always();
+        let gated = all && self.gate.is_some();
         for c in &mut self.chains {
             if c.channel.is_some_and(|ch| ch < 37) {
-                c.always = always;
-                c.rx.set_blind(always);
+                c.always = all && !gated;
+                c.gated = gated;
+                c.gate.clear();
+                c.rx.set_blind(all);
                 c.running = false;
+                c.fresh = true;
             }
         }
+        self.gate_base = None;
     }
 
     /// Counts a piece of live input that held `signal_s` of signal and took `work_s`.
@@ -419,6 +546,23 @@ impl AdvDecoder {
             .iter()
             .filter_map(|&(c, _)| c)
             .fold(0u64, |m, c| m | 1 << c);
+        // The gate reads every channel inside, in order of frequency: the primary channels show a wider signal too.
+        self.gate_chains.clear();
+        if self.wide && list.iter().any(|&(c, _)| c.is_some_and(|c| c < 37)) {
+            self.gate_chains.extend(0..list.len());
+            self.gate_chains.sort_by(|&a, &b| list[a].1.total_cmp(&list[b].1));
+        }
+        let bands: Vec<(f64, f64)> = self.gate_chains.iter().map(|&i| (list[i].1, GATE_HALF_HZ)).collect();
+        self.gate = BandGate::new(rate, &bands, GATE_READING_S, GATE_RISE).ok();
+        self.gate_base = None;
+        self.past.clear();
+        self.keep = self.gate.as_ref().map_or(0, |g| {
+            // A reading is taken when the next one is in, one frame after its end at the latest.
+            (GATE_LEAD_S * rate) as usize + 2 * g.reading() + g.frame()
+        });
+        self.past.reserve(2 * self.keep);
+        let all = self.data_always();
+        let gated = all && self.gate.is_some();
         for (channel, off) in list {
             let mut cfg = ChannelConfig::new(rate, off, CHAIN_WIDTH_HZ.min(rate * 0.6), RATE_HZ);
             cfg.exact_rate = true;
@@ -428,8 +572,8 @@ impl AdvDecoder {
             let mut rx = BleReceiver::new((RATE_HZ / 1e6) as usize, phys)
                 .map_err(|e| ConfigError::Stage(StageError::new(e)))?;
             let _ = rx.set_channels(plan(channel, self.live));
-            let always = !secondary || self.data_always();
-            rx.set_blind(secondary && always);
+            let always = !secondary || (all && !gated);
+            rx.set_blind(secondary && all);
             for t in &self.trains {
                 let _ = rx.add_link(t.link);
             }
@@ -443,8 +587,14 @@ impl AdvDecoder {
                 buf: Vec::new(),
                 channel,
                 always,
+                gated: secondary && gated,
+                gate: Vec::with_capacity(MAX_SPANS),
+                spans: Vec::with_capacity(MAX_SPANS),
+                upto: 0,
                 unknown: 0,
                 start: None,
+                before: (0.0, 0),
+                fresh: true,
                 running: false,
                 open: Vec::new(),
             });
@@ -609,70 +759,163 @@ impl AdvDecoder {
         }
     }
 
-    /// Runs chain `i` over the part of `x` (which starts at absolute index `first`) it is open for. Returns whether it ran.
-    fn run_chain(&mut self, i: usize, x: &[Complex32], first: u64, asks_out: &mut Vec<Ask>) -> bool {
-        let rate = self.rate;
-        let (b0, b1) = (first as f64 / rate, (first + x.len() as u64) as f64 / rate);
-        let c = &mut self.chains[i];
-        if !c.open_at(b0, b1) {
-            c.running = false;
-            return false;
+    /// Feeds the burst gate the block `x` that starts at input sample `first`: each data channel takes the pieces to receive.
+    fn run_gate(&mut self, x: &[Complex32], first: u64) {
+        if self.input != first {
+            // The input does not follow the last block.
+            self.past.clear();
+            self.gate_base = None;
         }
-        // A chain that slept starts again where its first window opens.
-        let from = if c.always || c.running {
-            0
-        } else {
-            let t = c
-                .open
-                .iter()
-                .filter(|&&(a, b)| a < b1 && b > b0)
-                .map(|&(a, _)| a)
-                .fold(f64::INFINITY, f64::min);
-            (((t - b0) * rate).max(0.0) as usize).min(x.len())
+        let on = self.data_always();
+        let Some(gate) = self.gate.as_mut().filter(|_| on) else {
+            return;
         };
-        if !c.running {
-            c.ch.reset();
-            c.rx.reset();
-            c.start = None;
+        if self.gate_base.is_none() {
+            gate.reset();
+            self.gate_last = (0, 0);
+            for c in &mut self.chains {
+                c.gate.clear();
+                c.running &= !c.gated;
+                c.fresh |= c.gated;
+            }
         }
-        let slice = &x[from..];
-        let abs = (first + from as u64) as f64;
-        c.buf.clear();
-        c.ch.process(slice, &mut c.buf);
-        let consumed = c.rx.samples() as f64 * c.ratio;
-        let start = *c.start.get_or_insert(abs - consumed);
-        let (ratio, delay) = (c.ratio, c.ch.delay());
-        if i == 0 {
-            // The level counts the first channel's own band only (a primary channel when the capture holds one).
-            self.level.push(&c.buf);
-        }
-        let out = &mut self.out;
-        c.rx.process(&c.buf, |p| {
-            let at = start + p.sample as f64 * ratio - delay;
-            let time_s = at.max(0.0) / rate;
-            if let Some(a) = advert(p, time_s) {
-                asks(&a, asks_out);
-                out.push(Timed {
-                    time: time_s,
-                    value: a,
-                });
+        let base = *self.gate_base.get_or_insert(first);
+        let rate = self.rate;
+        let (lead, hang) = ((GATE_LEAD_S * rate) as u64, (GATE_HANG_S * rate) as u64);
+        let reading = gate.reading() as u64;
+        let (chains, map, level) = (&mut self.chains, &self.gate_chains, &mut self.level);
+        let last = &mut self.gate_last;
+        gate.process(x, |t, active, power, noise| {
+            let kept = without_wide(active, power, noise);
+            let wide = active & !kept;
+            // A wider signal starts and ends inside a reading, where it may show in a few channels only: the reading
+            // before it and the one after it are not taken either.
+            let (before, _) = std::mem::replace(last, (kept & !last.1, wide));
+            let take = before & !wide;
+            for (b, &i) in map.iter().enumerate() {
+                if i == 0 && chains[0].gated {
+                    // No primary channel is inside: the level is that of the first data channel.
+                    level.add(power[b]);
+                }
+                if take >> b & 1 == 1 && t >= reading && chains[i].gated {
+                    chains[i].burst(base + t - reading, base + t, lead, hang);
+                }
             }
         });
-        c.rx.take_blind(&mut self.blind);
-        c.unknown += self.blind.len() as u64;
-        for packet in self.blind.drain(..) {
-            let time = (start + packet.sample as f64 * ratio - delay).max(0.0) / rate;
-            self.notes.push(Timed {
-                time,
-                value: LinkNote::Unknown {
-                    time_s: time,
-                    packet,
-                },
-            });
-        }
-        c.running = true;
-        true
     }
+
+    /// Keeps the newest input for the pieces of the next block that start before it.
+    fn keep_past(&mut self, x: &[Complex32]) {
+        if self.keep == 0 {
+            return;
+        }
+        if x.len() >= self.keep {
+            self.past.clear();
+            self.past.extend_from_slice(&x[x.len() - self.keep..]);
+        } else {
+            let drop = (self.past.len() + x.len()).saturating_sub(self.keep);
+            self.past.drain(..drop);
+            self.past.extend_from_slice(x);
+        }
+    }
+
+    /// Runs chain `i` over the pieces of `x` (which starts at absolute index `first`) it is open for.
+    fn run_chain(&mut self, i: usize, x: &[Complex32], first: u64, asks_out: &mut Vec<Ask>) {
+        let rate = self.rate;
+        let end = first + x.len() as u64;
+        let past_first = first.saturating_sub(self.past.len() as u64);
+        let c = &mut self.chains[i];
+        c.plan(first, end, past_first, rate);
+        for k in 0..c.spans.len() {
+            let (a, b) = c.spans[k];
+            // A chain that slept starts again where its piece starts. The receiver of a gated chain pauses: it keeps the
+            // noise of the channel, which it read after the last burst.
+            if !(c.running && c.upto == a) {
+                c.ch.reset();
+                if c.fresh || !c.gated {
+                    c.rx.reset();
+                }
+                c.before = (c.start.take().unwrap_or(0.0), c.rx.samples());
+            }
+            c.fresh = false;
+            c.buf.clear();
+            if a < first {
+                let from = (a - past_first) as usize;
+                let to = (b.min(first) - past_first) as usize;
+                c.ch.process(&self.past[from..to], &mut c.buf);
+            }
+            if b > first {
+                c.ch.process(&x[(a.max(first) - first) as usize..(b - first) as usize], &mut c.buf);
+            }
+            let consumed = c.rx.samples() as f64 * c.ratio;
+            let start = *c.start.get_or_insert(a as f64 - consumed);
+            let (ratio, delay) = (c.ratio, c.ch.delay());
+            // A packet the receiver had before the pause is timed by the piece it came in.
+            let (before, since) = c.before;
+            let anchor = move |sample: u64| if sample >= since { start } else { before };
+            if i == 0 && !c.gated {
+                // The level counts the first channel's own band only (a primary channel when the capture holds one).
+                self.level.push(&c.buf);
+            }
+            let out = &mut self.out;
+            c.rx.process(&c.buf, |p| {
+                let at = anchor(p.sample) + p.sample as f64 * ratio - delay;
+                let time_s = at.max(0.0) / rate;
+                if let Some(a) = advert(p, time_s) {
+                    asks(&a, asks_out);
+                    out.push(Timed {
+                        time: time_s,
+                        value: a,
+                    });
+                }
+            });
+            c.rx.take_blind(&mut self.blind);
+            c.unknown += self.blind.len() as u64;
+            for packet in self.blind.drain(..) {
+                let time = (anchor(packet.sample) + packet.sample as f64 * ratio - delay).max(0.0) / rate;
+                self.notes.push(Timed {
+                    time,
+                    value: LinkNote::Unknown {
+                        time_s: time,
+                        packet,
+                    },
+                });
+            }
+            c.upto = b;
+            c.running = true;
+        }
+    }
+}
+
+/// The active bands of a reading of the burst gate less those under a wider signal and the neighbours of a strong packet
+/// (the bands are the channels in order of frequency).
+fn without_wide(active: u64, power: &[f32], noise: &[f32]) -> u64 {
+    let mut out = active;
+    let mut b = 0;
+    while b < power.len() {
+        if active >> b & 1 == 0 {
+            b += 1;
+            continue;
+        }
+        let run = ((active >> b).trailing_ones() as usize).min(power.len() - b);
+        let bands = b..b + run;
+        if run >= WIDE_BANDS && noise[bands.clone()].iter().all(|&n| n > 0.0) {
+            let rise = |k: usize| power[k] / noise[k];
+            // The lower median: two packets side by side with their neighbours stay.
+            let mut rises = [0.0f32; 64];
+            for (r, k) in rises.iter_mut().zip(bands.clone()) {
+                *r = rise(k);
+            }
+            let (_, &mut median, _) = rises[..run].select_nth_unstable_by((run - 1) / 2, f32::total_cmp);
+            for k in bands {
+                if rise(k) <= WIDE_RISE * median {
+                    out &= !(1 << k);
+                }
+            }
+        }
+        b += run;
+    }
+    out
 }
 
 /// The advert of a good packet at signal time `time_s`.
@@ -762,31 +1005,35 @@ impl Decoder for AdvDecoder {
         let started = (self.live && self.wide).then(std::time::Instant::now);
         self.out.clear();
         self.notes.clear();
+        self.run_gate(x, first);
         self.open_train_events(b0, b1);
         self.open_conn_events(b0, b1);
         let mut asks_v: Vec<Ask> = Vec::new();
         // At most 40 chains: bit `i` is chain `i`.
         let mut done = 0u64;
-        // Primary channels first, then every secondary channel a packet opened, until none opens another.
+        // Primary channels first, then the gated data channels and every secondary channel a packet opened, until none
+        // opens another.
+        let mut pass = 0;
         loop {
-            let mut ran = false;
             for i in 0..self.chains.len() {
                 if done & (1 << i) != 0 {
                     continue;
                 }
-                let always = self.chains[i].always;
-                if !always && !self.chains[i].open_at(b0, b1) {
+                let c = &self.chains[i];
+                let ready = if c.gated { pass > 0 } else { c.always || c.open_at(b0, b1) };
+                if !ready {
                     continue;
                 }
                 done |= 1 << i;
-                ran |= self.run_chain(i, x, first, &mut asks_v);
-            }
-            if asks_v.is_empty() && !ran {
-                break;
+                self.run_chain(i, x, first, &mut asks_v);
             }
             let pending = std::mem::take(&mut asks_v);
-            if pending.is_empty() {
+            if pending.is_empty() && pass > 0 {
                 break;
+            }
+            pass += 1;
+            if pending.is_empty() {
+                continue;
             }
             for a in pending {
                 match a {
@@ -799,13 +1046,16 @@ impl Decoder for AdvDecoder {
             self.open_train_events(b0, b1);
             self.open_conn_events(b0, b1);
         }
+        let end = first + x.len() as u64;
         for (i, c) in self.chains.iter_mut().enumerate() {
             if done & (1 << i) == 0 {
                 c.running = false;
             }
             c.open.retain(|&(_, to)| to > b1);
+            c.gate.retain(|&(_, to)| to > end);
         }
-        self.input = first + x.len() as u64;
+        self.keep_past(x);
+        self.input = end;
         let end_s = self.input as f64 / rate;
         self.drop_old_trains(end_s);
         self.out.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -839,5 +1089,29 @@ impl Decoder for AdvDecoder {
             time: end_s,
             value: stats,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_wide;
+
+    #[test]
+    fn a_wider_signal_is_left_out_and_a_packet_above_it_is_kept() {
+        let noise = [1.0f32; 6];
+        // One channel, and two side by side: all kept.
+        assert_eq!(without_wide(0b00_0100, &[1.0, 1.0, 30.0, 1.0, 1.0, 1.0], &noise), 0b00_0100);
+        assert_eq!(without_wide(0b01_1001, &[9.0, 1.0, 1.0, 30.0, 20.0, 1.0], &noise), 0b01_1001);
+        // A signal over four channels: none is kept.
+        assert_eq!(without_wide(0b01_1110, &[1.0, 20.0, 30.0, 25.0, 18.0, 1.0], &noise), 0);
+        // A strong packet that spills into both neighbours, and a packet well above a wider signal: its channel only.
+        assert_eq!(without_wide(0b00_1110, &[1.0, 3.0, 900.0, 4.0, 1.0, 1.0], &noise), 0b00_0100);
+        assert_eq!(without_wide(0b11_1111, &[20.0, 22.0, 18.0, 200.0, 25.0, 21.0], &noise), 0b00_1000);
+        // A wider signal that is weak at its edge.
+        assert_eq!(without_wide(0b11_1111, &[3.0, 22.0, 18.0, 20.0, 25.0, 6.0], &noise), 0);
+        // Two packets side by side that spill into their neighbours.
+        assert_eq!(without_wide(0b01_1110, &[1.0, 3.0, 500.0, 600.0, 2.6, 1.0], &noise), 0b00_1100);
+        // Before the noise is known nothing is left out.
+        assert_eq!(without_wide(0b11_1111, &[1.0; 6], &[0.0; 6]), 0b11_1111);
     }
 }

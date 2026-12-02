@@ -26,6 +26,9 @@ pub const CONFIRM_PACKETS: usize = 2;
 const CANDIDATES: usize = 512;
 /// An access address not heard again for this long is forgotten, s.
 const CANDIDATE_LIFE_S: f64 = 30.0;
+/// A packet from this signal-to-noise ratio on is strong, dB. Noise and other signals that pass for a packet read
+/// under it nearly always, and come by the hundred each second on a busy band: when the table is full they go first.
+const STRONG_SNR_DB: f64 = 10.0;
 /// The most links kept.
 pub const LINKS: usize = 64;
 /// The most events of a link kept for the estimates.
@@ -78,6 +81,8 @@ struct Candidate {
     /// Packets heard.
     n: u32,
     last_s: f64,
+    /// One of them was strong.
+    strong: bool,
 }
 
 impl Candidate {
@@ -317,8 +322,13 @@ impl Blind {
         self.cands.retain(|c| time_s - c.last_s <= CANDIDATE_LIFE_S);
         let Some(i) = self.cands.iter().position(|c| c.aa == aa) else {
             if self.cands.len() == CANDIDATES {
-                // The one not heard for the longest time goes.
-                if let Some(old) = (0..self.cands.len()).min_by(|&a, &b| self.cands[a].last_s.total_cmp(&self.cands[b].last_s)) {
+                // The one not heard for the longest time goes, a weak one before a strong one.
+                let key = |c: &Candidate| (c.strong, c.last_s);
+                let older = |a: &usize, b: &usize| {
+                    let (a, b) = (key(&self.cands[*a]), key(&self.cands[*b]));
+                    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                };
+                if let Some(old) = (0..self.cands.len()).min_by(older) {
                     self.cands.swap_remove(old);
                 }
             }
@@ -327,10 +337,12 @@ impl Blind {
                 last: [(p.crc_init, p.header); 4],
                 n: 1,
                 last_s: time_s,
+                strong: p.snr_db >= STRONG_SNR_DB,
             });
             return Outcome::Unknown;
         };
         self.cands[i].last_s = time_s;
+        self.cands[i].strong |= p.snr_db >= STRONG_SNR_DB;
         self.cands[i].last.rotate_right(1);
         self.cands[i].last[0] = (p.crc_init, p.header);
         self.cands[i].n += 1;

@@ -26,6 +26,7 @@
 //! | [`floor`] | noise-floor estimators (bin median with chi-square correction, chunk percentile, minimum follower), never under a set minimum |
 //! | [`denoise`] | picture and scan-line noise filters: line Wiener, 3 x 3 Lee with its Laplacian noise measure, click removal |
 //! | [`bank`] | polyphase FFT analysis bank and overlap-save channel bank |
+//! | [`bandgate`] | which bands of a wide input hold a burst: band powers in short readings against each band's noise |
 //! | [`stats`], [`linalg`], [`ring`] | the nearest-rank quantile of `f64` values, a sliding window sum that does not drift, the plain kurtosis of complex samples, a Cholesky solver, a row-by-row least-squares fit with a ridge, a ring of samples with absolute indices, and a fixed delay line |
 //! | [`fft_exact`] | a complex and a real FFT with a fixed order of operations, for bit-exact codecs |
 //! | [`dynamics`] | speech level control: a leveller towards an RMS target and a look-ahead limiter whose gain has no steps |
@@ -37,6 +38,7 @@
 pub mod agc;
 pub mod allan;
 pub mod approx;
+pub mod bandgate;
 pub mod bandscan;
 pub mod bandwidth;
 pub mod bank;
