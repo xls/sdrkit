@@ -1857,6 +1857,28 @@ fn with_filters(asked: &[Request], filter: bool) -> Vec<Request> {
     out
 }
 
+/// `asked`, with each request for the gain followed by one that returns every gain stage of `stages` (not an amplifier
+/// switch) to following the gain. The gain of a client so sets the whole radio, as the gain of a SoapySDR device sets all
+/// its elements: a stage that a client set by hand before does not hold the gain of the next client. A client that wants
+/// a stage by hand sends it after its gain.
+fn with_stages_released(asked: Vec<Request>, stages: &[(String, bool)]) -> Vec<Request> {
+    let mut out = Vec::with_capacity(asked.len());
+    for r in asked {
+        out.push(r);
+        if matches!(r, Request::Gain { .. }) {
+            for (i, (_, switch)) in stages.iter().enumerate() {
+                if !switch {
+                    out.push(Request::Other {
+                        name: STAGE_REQUEST,
+                        args: [i as i64, sdrkit_driver_core::form::STAGE_FOLLOWS * 1000],
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The tuner type of the rtl_tcp greeting for a radio named `name`: the tuner of an RTL dongle, else 0 (unknown), so
 /// that a client does not take the tuning range of a dongle for a radio that is not one.
 fn rtl_tuner(name: &str) -> u32 {
@@ -2280,7 +2302,8 @@ impl Shared {
             let (tuning, set) = {
                 let mut o = radio.owner.lock();
                 if !host_reads {
-                    for r in with_filters(&asked, share.state.limits.bandwidth) {
+                    let asked = with_filters(&asked, share.state.limits.bandwidth);
+                    for r in with_stages_released(asked, &share.state.limits.stages) {
                         // A value that the radio refuses stays as it was; the client reads the result back.
                         match r {
                             Request::Other {
@@ -2328,6 +2351,43 @@ mod tests {
     use sdrkit_core::Facilities;
     use sdrkit_driver_core::rtl_tcp::fake::{FakeOpts, FakeRtl};
     use std::time::Instant;
+
+    /// The gain of a client returns the gain stages to following the gain, before a stage that the client sets after
+    /// it; an amplifier switch and the other requests stay as they are.
+    #[test]
+    fn a_gain_request_releases_the_stages_set_before() {
+        let stages = [
+            ("lna_gain".to_owned(), false),
+            ("vga_gain".to_owned(), false),
+            ("amp".to_owned(), true),
+        ];
+        let stage = |i: i64, mdb: i64| Request::Other {
+            name: STAGE_REQUEST,
+            args: [i, mdb],
+        };
+        let follows = sdrkit_driver_core::form::STAGE_FOLLOWS * 1000;
+        let asked = vec![
+            Request::Rate { hz: 4e6 },
+            Request::Gain { db: 70.0 },
+            stage(1, 20_000),
+            stage(2, 1000),
+        ];
+        let out = with_stages_released(asked, &stages);
+        let text = |r: &[Request]| format!("{r:?}");
+        assert_eq!(
+            text(&out),
+            text(&[
+                Request::Rate { hz: 4e6 },
+                Request::Gain { db: 70.0 },
+                stage(0, follows),
+                stage(1, follows),
+                stage(1, 20_000),
+                stage(2, 1000),
+            ])
+        );
+        // A released stage is the value that follows the gain on the radio.
+        assert_eq!((follows as f64 / 1000.0).round() as i64, -1);
+    }
 
     /// The time in ms that `read` takes when it starts 30 ms after `hold` started on another thread.
     fn read_during(hold: impl FnOnce() + Send, read: impl FnOnce()) -> f64 {
