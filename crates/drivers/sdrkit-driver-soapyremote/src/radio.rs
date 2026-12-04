@@ -1015,6 +1015,7 @@ impl SoapyRadio {
             self.set(call::SET_GAIN_MODE, &p, RadioSetting::Agc.id())?;
             self.sent.gain_mode = Some(agc);
         }
+        self.release_stages(values);
         let mut gain_sent = false;
         if let (false, Some(range)) = (agc, self.facts.gain) {
             let rf = self.facts.rf_state(values).map_or(-1, |(_, v)| v);
@@ -1050,6 +1051,25 @@ impl SoapyRadio {
             }
         }
         self.run_time(values, gain_sent)
+    }
+
+    /// Notes each gain stage that went from a value set by hand back to following the gain, and has the gain sent
+    /// again: the protocol has no request that releases one element, and the gain sets them all.
+    fn release_stages(&mut self, values: &Values) {
+        if self.sent.run_time.len() != self.facts.run_time.len() {
+            return;
+        }
+        for i in 0..self.facts.run_time.len() {
+            if !matches!(self.facts.run_time[i].control, Control::Stage { .. }) {
+                continue;
+            }
+            let follows = Value::I64(sdrkit_driver_core::form::STAGE_FOLLOWS);
+            let now = values.value(crate::DESCRIPTOR.run_time_id(i));
+            if now == Some(&follows) && self.sent.run_time[i] != follows {
+                self.sent.run_time[i] = follows;
+                self.sent.gain = None;
+            }
+        }
     }
 
     /// Sends the run-time settings that changed. A gain element whose value is not its value at open is sent again after the

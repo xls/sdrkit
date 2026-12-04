@@ -326,6 +326,22 @@ fn gain_stages_set_by_hand() {
     );
     src.apply(&t).unwrap();
     assert_eq!(bytes_since(&f, n), vec![gain(30.0), element("VGA", 12.0)]);
+    // A stage that goes back to -1 has the gain sent again, which releases it on the server, and is not sent itself.
+    let n = f.control().len();
+    let t = with_run_time(
+        &src,
+        &[
+            remote("lime"),
+            ("gain", Value::F64(30.0)),
+            ("vga_gain", Value::I64(-1)),
+        ],
+    );
+    src.apply(&t).unwrap();
+    assert_eq!(bytes_since(&f, n), vec![gain(30.0)]);
+    // Nothing changed: nothing is sent.
+    let n = f.control().len();
+    src.apply(&t).unwrap();
+    assert_eq!(bytes_since(&f, n), Vec::<Vec<u8>>::new());
     // A refused stage is a refusal of its own setting.
     f.script.lock().unwrap().handler = Some(Arc::new(|n, _| {
         (n == call::SET_GAIN_ELEMENT).then(|| fake::exception("no"))
