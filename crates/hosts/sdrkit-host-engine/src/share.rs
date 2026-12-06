@@ -911,6 +911,27 @@ impl ShareState {
             _ => Answer::Refused,
         }
     }
+
+    /// The answer to a request of a client that does not steer: the value in force. A gain stage of the radio that
+    /// follows the gain has no value of its own to tell; the client is told that it follows, so that a client that
+    /// sets a stage when it connects stays connected.
+    fn followed(&self, request: &Request) -> Answer {
+        match (self.in_force(request), *request) {
+            (
+                Answer::Refused,
+                Request::Other {
+                    name: STAGE_REQUEST,
+                    args: [i, _],
+                },
+            ) if usize::try_from(i).is_ok_and(|i| i < self.limits.stages.len()) => {
+                Answer::Adjusted(Request::Other {
+                    name: STAGE_REQUEST,
+                    args: [i, STAGE_FOLLOWS_MDB],
+                })
+            }
+            (answer, _) => answer,
+        }
+    }
 }
 
 /// The policy of a share: the answers to the requests of its clients.
@@ -932,7 +953,7 @@ impl Control for Policy {
         let answer = match s.control() {
             ShareControl::Slice => s.slice(client, request),
             ShareControl::Remote if s.steers_now(client) => s.remote(client, request),
-            ShareControl::Follow | ShareControl::Remote => s.in_force(request),
+            ShareControl::Follow | ShareControl::Remote => s.followed(request),
         };
         let count = if answer == Answer::Accepted {
             &s.done

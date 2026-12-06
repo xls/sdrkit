@@ -720,3 +720,27 @@ fn a_flood_of_log_lines_is_limited() {
         .collect();
     assert_eq!(summaries.len(), 1, "{t:?}");
 }
+
+/// A server that holds its radio answers every frequency with the one it holds. The frequency that the host had at the
+/// first set-up is never refused, also when the rate is set after it; a frequency named later is refused if it lies
+/// outside what the server sends.
+#[test]
+fn a_held_radio_refuses_only_a_frequency_named_after_the_start() {
+    let mut s = Script::rtl();
+    s.replies
+        .insert(call::GET_FREQUENCY, fake::f64_payload(1090e6));
+    let f = Fake::start(s);
+    let (mut src, _r) = start(&f, &vals(&[]));
+    src.apply(&vals(&[("rate", Value::Hz(2e6))])).unwrap();
+    let inside = [("rate", Value::Hz(2e6)), ("centre_hz", Value::Hz(1090.5e6))];
+    src.apply(&vals(&inside)).unwrap();
+    let outside = [("rate", Value::Hz(2e6)), ("centre_hz", Value::Hz(200e6))];
+    let e = src.apply(&vals(&outside)).unwrap_err();
+    assert!(matches!(
+        soapy(&e),
+        Some(crate::SoapyError::HeldElsewhere {
+            wanted_hz: 200_000_000,
+            ..
+        })
+    ));
+}

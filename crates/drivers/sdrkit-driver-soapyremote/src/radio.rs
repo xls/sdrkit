@@ -293,8 +293,9 @@ pub(crate) struct Ctx {
     pub format: Mutex<Option<Format>>,
     /// The stream transport of the last open (the transmitter streams the same way).
     pub tcp: AtomicBool,
-    /// The radio was set up once: a frequency outside what a server holds is refused from the second set-up on.
-    pub set_up: AtomicBool,
+    /// The frequency of the first set-up, as bits; 0 before it. It is the frequency that the host had before a stack
+    /// named its own: a frequency outside what a server holds is refused once it differs from this one.
+    pub first_centre: AtomicU64,
     /// The live reading of the link of the stream.
     pub link: Arc<LinkWatch>,
 }
@@ -318,7 +319,7 @@ impl Ctx {
             remote: Mutex::default(),
             format: Mutex::new(None),
             tcp: AtomicBool::new(false),
-            set_up: AtomicBool::new(false),
+            first_centre: AtomicU64::new(0),
             link: Arc::default(),
         }
     }
@@ -982,9 +983,16 @@ impl SoapyRadio {
         self.centre = match self.sent.held {
             Some((back, true)) => {
                 // The session tunes inside the capture, if the wanted frequency lies in it. The first set-up of the radio
-                // takes the frequency that the host had before a stack named its own, so it refuses nothing.
-                let first = !self.ctx.set_up.swap(true, Ordering::AcqRel);
-                if !first && (centre - back).abs() > USABLE * self.rate / 2.0 {
+                // takes the frequency that the host had before a stack named its own. Until that frequency changes,
+                // nothing is refused: a host can set the rate before the stack names its frequency.
+                let now = centre.to_bits();
+                let first = self
+                    .ctx
+                    .first_centre
+                    .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire)
+                    .unwrap_or_else(|was| was);
+                let named = first != 0 && first != now;
+                if named && (centre - back).abs() > USABLE * self.rate / 2.0 {
                     self.sent.freq = None;
                     return Err(DriverError::driver(SoapyError::HeldElsewhere {
                         centre_hz: back.round() as u64,

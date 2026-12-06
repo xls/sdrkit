@@ -1351,6 +1351,16 @@ fn our_client_follows_a_held_radio_inside_the_capture_and_refuses_outside_it() {
     let mut src = soapy_client(&net, port, 100.3e6, 250e3, false).unwrap();
     let (w, _r) = sdrkit_driver_core::ring(1 << 20, src.sample_type());
     src.start(w).unwrap();
+    // A new rate before a stack names its frequency is taken: the frequency is still the one of the first set-up.
+    let mut v = Values::defaults(src_schema());
+    for (key, value) in [
+        ("serverlog", Value::Bool(false)),
+        ("centre_hz", Value::Hz(100.3e6)),
+        ("rate", Value::Hz(500e3)),
+    ] {
+        v.set(v.schema().id(key).unwrap(), &value).unwrap();
+    }
+    src.apply(&v).unwrap();
     let mut v = Values::defaults(src_schema());
     for (key, value) in [
         ("serverlog", Value::Bool(false)),
@@ -1608,5 +1618,25 @@ fn a_served_hackrf_shows_its_gain_stages_and_takes_each_one() {
         (x == Some(Value::I64(20))).then_some(())
     });
     assert!(vga.is_some(), "the VGA of the radio did not take 20 dB");
+
+    // A second client does not steer: a stage that it sets leaves the radio as it is, and the client stays connected.
+    let mut second = soapy_client(&net, port, 100e6, 2.4e6, false).unwrap();
+    let (w, _r2) = sdrkit_driver_core::ring(1 << 20, second.sample_type());
+    second.start(w).unwrap();
+    for (key, value) in [("lna_gain", Value::I64(16)), ("vga_gain", Value::I64(30))] {
+        v.set(schema.id(key).unwrap(), &value).unwrap();
+    }
+    second.apply(&v).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let stage = |key: &str| {
+        e.owner(OwnerRef::Radio(radio), |o| {
+            o.values()
+                .and_then(|v| v.schema().id(key).ok().and_then(|id| v.value(id).cloned()))
+        })
+        .unwrap()
+    };
+    assert_eq!(stage("vga_gain"), Some(Value::I64(20)));
+    assert_eq!(stage("lna_gain"), Some(Value::I64(-1)));
+    second.stop();
     src.stop();
 }
