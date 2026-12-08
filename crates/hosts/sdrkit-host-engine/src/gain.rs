@@ -1,5 +1,5 @@
 //! The gain of a radio, set as the stack of the session that reads it wants it ([`AutoGain`]): the automatic gain of the
-//! radio, a high fixed gain raised until the noise is well above the steps of the converter, or a gain found once from
+//! radio, a high fixed gain raised until the noise of the radio rises with it, or a gain found once from
 //! the level and held. The control thread carries out one step of a session at a tick, paced by the time of the samples
 //! that the stack was fed.
 //!
@@ -25,15 +25,17 @@ const START_S: f64 = 0.25;
 const ROUND_S: f64 = 2.0;
 /// A high gain starts at the top of the range of the radio, at most this, dB.
 const HIGH_DB: f64 = 50.0;
-/// The noise that a high gain brings the radio to, dBFS: clearly above the steps of an 8-bit converter, with room above
-/// for strong pulses. Noise within [`NOISE_NEAR_DB`] of it counts as reached.
-const NOISE_TARGET_DBFS: f64 = -24.0;
-const NOISE_NEAR_DB: f64 = 2.0;
-/// The least raise, dB. Noise near the steps of the converter reads about the same whatever the gain, so what the noise
-/// lacks of the target says too little there.
-const LEAST_RAISE_DB: f64 = 5.0;
+/// A high gain is raised by this each round, dB.
+const RAISE_DB: f64 = 5.0;
+/// A high gain is high enough once the noise is this much above the lowest noise that the rule saw, dB: the noise of
+/// the radio's first stage then covers that of the stages after it and the steps of the converter, and more gain
+/// brings no weaker signal. The noise itself says too little: near the steps of an 8-bit converter it reads about the
+/// same over 30 dB of gain, and not the same from one start to the next.
+const RISE_DB: f64 = 3.0;
+/// No raise above this noise, dBFS: room above it for strong pulses.
+const NOISE_TOP_DBFS: f64 = -20.0;
 /// The most raises after a start.
-const RAISES: u8 = 6;
+const RAISES: u8 = 10;
 /// The noise above which an amplifier that the rule switched on overloads the radio, dBFS.
 const OVERLOAD_DBFS: f64 = -10.0;
 /// The level that a held gain aims the signal at, dBFS: room for peaks, well above the floor.
@@ -106,16 +108,14 @@ impl Owner for HandWatch<'_> {
     }
 }
 
-/// The gain after one raise towards the noise target: `gain` plus what `noise` lacks of the target, at least
-/// [`LEAST_RAISE_DB`], whole dB, at most `top`. `None` when the noise is near the target or above it, or the gain is at
-/// `top`: a high gain is never lowered.
-fn raised(noise: f64, gain: f64, top: f64) -> Option<f64> {
-    if noise >= NOISE_TARGET_DBFS - NOISE_NEAR_DB {
+/// The gain after one raise: `gain` plus [`RAISE_DB`], whole dB, at most `top`. `None` when the gain is high enough:
+/// `noise` is [`RISE_DB`] above `floor`, the lowest noise seen, or above [`NOISE_TOP_DBFS`], or the gain is at `top`. A
+/// high gain is never lowered.
+fn raised(noise: f64, floor: f64, gain: f64, top: f64) -> Option<f64> {
+    if noise >= floor + RISE_DB || noise >= NOISE_TOP_DBFS {
         return None;
     }
-    let wanted = (gain + (NOISE_TARGET_DBFS - noise).max(LEAST_RAISE_DB))
-        .round()
-        .min(top);
+    let wanted = (gain + RAISE_DB).round().min(top);
     (wanted > gain).then_some(wanted)
 }
 
@@ -156,6 +156,8 @@ pub(crate) struct GainRule {
     hand: u64,
     /// The gain that the radio had after the last one that the rule set.
     gain: Option<f64>,
+    /// The lowest noise that the rule saw at a raise, dBFS.
+    floor: Option<f64>,
     /// The rule switched the amplifier of the radio on.
     amp_on: bool,
 }
@@ -271,6 +273,7 @@ impl Shared {
                     due_ns: s.signal_ns() + ns(START_S),
                     hand: s.gain_base.load(Ordering::Acquire),
                     gain: None,
+                    floor: None,
                     amp_on: false,
                 });
                 rules.len() - 1
@@ -412,7 +415,10 @@ fn step(rule: &mut GainRule, s: &Session, radio: &Radio, now: u64) -> Option<&'s
                 rule.amp_on = false;
                 return set_switch(radio, RF_AMP_FORM.key, false).then_some(AMP_OVERLOAD);
             }
-            let wanted = raised(noise, gain, range.1)?;
+            let floor = rule.floor.map_or(noise, |f| f.min(noise));
+            let wanted = raised(noise, floor, gain, range.1);
+            rule.floor = Some(floor);
+            let wanted = wanted?;
             rule.gain = Some(set_gain(radio, wanted)?);
             again(rule, left.saturating_sub(1));
             None
@@ -433,18 +439,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_raise_is_what_the_noise_lacks_of_the_target_and_at_least_five_db() {
-        assert_eq!(raised(-40.0, 50.0, 102.0), Some(66.0));
-        assert_eq!(raised(-28.0, 50.0, 102.0), Some(55.0));
-        assert_eq!(raised(-26.5, 50.4, 102.0), Some(55.0));
-        assert_eq!(raised(-40.0, 95.0, 102.0), Some(102.0));
+    fn a_raise_is_five_db_while_the_noise_stays_near_its_floor() {
+        assert_eq!(raised(-28.0, -28.0, 50.0, 102.0), Some(55.0));
+        assert_eq!(raised(-24.6, -24.8, 50.4, 102.0), Some(55.0));
+        assert_eq!(raised(-27.0, -28.0, 99.0, 102.0), Some(102.0));
     }
 
     #[test]
-    fn noise_near_the_target_or_a_gain_at_the_top_gets_no_raise() {
-        assert_eq!(raised(-26.0, 50.0, 102.0), None);
-        assert_eq!(raised(-5.0, 50.0, 102.0), None);
-        assert_eq!(raised(-40.0, 49.6, 49.6), None);
+    fn noise_that_rose_or_is_high_or_a_gain_at_the_top_gets_no_raise() {
+        assert_eq!(raised(-24.5, -28.0, 70.0, 102.0), None);
+        assert_eq!(raised(-19.0, -20.5, 50.0, 102.0), None);
+        assert_eq!(raised(-40.0, -40.0, 49.6, 49.6), None);
     }
 
     #[test]
