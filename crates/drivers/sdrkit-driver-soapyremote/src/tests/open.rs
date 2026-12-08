@@ -227,6 +227,7 @@ fn the_open_transcript_of_an_rtl_sdr() {
             call::GET_FREQUENCY,
             call::SET_GAIN_MODE,
             call::SET_GAIN,
+            call::GET_GAIN,
             call::SETUP_STREAM,
             call::ACTIVATE_STREAM
         ]
@@ -240,10 +241,10 @@ fn the_open_transcript_of_an_rtl_sdr() {
     let st = f.stream().unwrap();
     let (dp, sp) = *st.ports.lock().unwrap();
     assert_eq!(
-        reqs[i + 6].bytes,
+        reqs[i + 7].bytes,
         setup_with(&dp.to_string(), &sp.to_string())
     );
-    assert_eq!(reqs[i + 7].bytes, hex(ACTIVATE));
+    assert_eq!(reqs[i + 8].bytes, hex(ACTIVATE));
     // The first acknowledgement came between set-up and activate, with the window of the requested buffer.
     let acks = st.acks.lock().unwrap().clone();
     assert_eq!(acks[0].1.to_vec(), hex(ACK0));

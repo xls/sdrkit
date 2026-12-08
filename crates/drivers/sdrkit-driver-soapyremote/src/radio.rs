@@ -437,6 +437,8 @@ struct Sent {
     freq: Option<Hz>,
     gain_mode: Option<bool>,
     gain: Option<GainPlan>,
+    /// The overall gain that the server read back after the last one sent, dB.
+    gain_read: Option<f64>,
     bias: bool,
     bias_on: bool,
     /// The DC offset mode last sent.
@@ -1035,6 +1037,7 @@ impl SoapyRadio {
                         let mut p = dir_ch(call::SET_GAIN, RX);
                         p.f64(*x);
                         self.set(call::SET_GAIN, &p, RadioSetting::Gain.id())?;
+                        self.gain_taken(*x)?;
                     }
                     GainPlan::Elements(list) => {
                         for (name, x) in list {
@@ -1059,6 +1062,23 @@ impl SoapyRadio {
             }
         }
         self.run_time(values, gain_sent)
+    }
+
+    /// Reads the overall gain back after `wanted` was sent. A server that holds the radio for another client answers
+    /// with the gain that it had: that is [`SoapyError::GainHeld`], except after the first gain of a connection, which
+    /// takes what the server has as the frequency of the first set-up does. A radio that does not tell its gain, or
+    /// that moved to a step near `wanted`, took it.
+    fn gain_taken(&mut self, wanted: f64) -> Result<(), DriverError> {
+        let read = self.opt(call::GET_GAIN, &dir_ch(call::GET_GAIN, RX), |u| u.f64())?;
+        let before = std::mem::replace(&mut self.sent.gain_read, read);
+        match (before, read) {
+            (Some(b), Some(r)) if (r - b).abs() < 0.05 && (r - wanted).abs() > 1.0 => {
+                Err(DriverError::driver(SoapyError::GainHeld {
+                    held_mdb: (r * 1000.0).round() as i64,
+                }))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Notes each gain stage that went from a value set by hand back to following the gain, and has the gain sent

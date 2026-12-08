@@ -34,6 +34,12 @@ fn gain(db: f64) -> Vec<u8> {
     })
 }
 
+fn gain_back() -> Vec<u8> {
+    req(call::GET_GAIN, |p| {
+        p.dir_ch(1, 0);
+    })
+}
+
 fn element(name: &str, db: f64) -> Vec<u8> {
     req(call::SET_GAIN_ELEMENT, |p| {
         p.dir_ch(1, 0).string(name).f64(db);
@@ -106,7 +112,7 @@ fn live_retunes_send_only_what_changed() {
     let n = f.control().len();
     put(&mut t, "gain", Value::F64(30.0));
     src.apply(&t).unwrap();
-    assert_eq!(bytes_since(&f, n), vec![gain(30.0)]);
+    assert_eq!(bytes_since(&f, n), vec![gain(30.0), gain_back()]);
     // A rate change: deactivate, rate, read back, activate. The stream stays.
     let n = f.control().len();
     put(&mut t, "rate", Value::Hz(1.024e6));
@@ -325,7 +331,10 @@ fn gain_stages_set_by_hand() {
         ],
     );
     src.apply(&t).unwrap();
-    assert_eq!(bytes_since(&f, n), vec![gain(30.0), element("VGA", 12.0)]);
+    assert_eq!(
+        bytes_since(&f, n),
+        vec![gain(30.0), gain_back(), element("VGA", 12.0)]
+    );
     // A stage that goes back to -1 has the gain sent again, which releases it on the server, and is not sent itself.
     let n = f.control().len();
     let t = with_run_time(
@@ -337,7 +346,7 @@ fn gain_stages_set_by_hand() {
         ],
     );
     src.apply(&t).unwrap();
-    assert_eq!(bytes_since(&f, n), vec![gain(30.0)]);
+    assert_eq!(bytes_since(&f, n), vec![gain(30.0), gain_back()]);
     // Nothing changed: nothing is sent.
     let n = f.control().len();
     src.apply(&t).unwrap();
@@ -743,4 +752,23 @@ fn a_held_radio_refuses_only_a_frequency_named_after_the_start() {
             ..
         })
     ));
+}
+
+/// A server that holds the gain answers a new gain with the gain that it had. The first gain of a connection takes it;
+/// a later one is refused, and the gain of the server is in the refusal.
+#[test]
+fn a_held_gain_refuses_a_gain_after_the_start() {
+    let mut s = Script::rtl();
+    s.replies.insert(call::GET_GAIN, fake::f64_payload(40.0));
+    let f = Fake::start(s);
+    let (mut src, _r) = start(&f, &vals(&[("gain", Value::F64(30.0))]));
+    // Near what the server holds: taken.
+    src.apply(&vals(&[("gain", Value::F64(40.5))])).unwrap();
+    let e = src.apply(&vals(&[("gain", Value::F64(20.0))])).unwrap_err();
+    assert!(matches!(
+        soapy(&e),
+        Some(crate::SoapyError::GainHeld { held_mdb: 40_000 })
+    ));
+    // The same gain again is refused again: it was not kept as sent.
+    assert!(src.apply(&vals(&[("gain", Value::F64(20.0))])).is_err());
 }

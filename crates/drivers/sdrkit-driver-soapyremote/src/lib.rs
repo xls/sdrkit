@@ -418,6 +418,15 @@ pub enum SoapyError {
         /// The frequency that was wanted, whole Hz.
         wanted_hz: u64,
     },
+    /// The server holds the gain of the radio: it answered a new gain with the gain that it had.
+    #[error(
+        "the server holds the gain of this radio at {} dB and does not let this client set it",
+        *held_mdb as f64 / 1000.0
+    )]
+    GainHeld {
+        /// The gain that the server holds, thousandths of a dB.
+        held_mdb: i64,
+    },
     /// The system does not allow this program to search the local network.
     #[error(
         "this program has no permission to search the local network: add the server by its address"
