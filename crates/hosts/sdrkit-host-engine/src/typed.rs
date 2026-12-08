@@ -155,8 +155,9 @@ pub fn object_families() -> &'static [Family] {
 fn session() -> Family {
     // The load tables are new in version 1.1 and the table of connections in 1.2: their paths are those that the shape
     // has with them and not without. The field media_lost is new in 1.3, the fields of the host audio input and the
-    // transmit power of a burst in 1.4, the count of lost events and the event that tells of a loss in 1.5.
-    Family::object("session", 1, 5)
+    // transmit power of a burst in 1.4, the count of lost events and the event that tells of a loss in 1.5, the setting
+    // gain_by_stack and the field gain_note in 1.6.
+    Family::object("session", 1, 6)
         .stack(session_shape(0))
         .added_in(1, 1, |mut f| {
             f.stacks = vec![session_shape(1)];
@@ -187,6 +188,14 @@ fn session() -> Family {
                 "shape.EventsLostEvent",
                 "shape.EventsLostEvent.lost",
                 "shape.EventsLostEvent.text",
+            ],
+        )
+        .added(
+            1,
+            6,
+            &[
+                "session.setting.gain_by_stack",
+                "shape.SessionFields.session.gain_note",
             ],
         )
 }
@@ -231,6 +240,7 @@ fn session_shape(tables: u8) -> StackShape {
             "session.load_problem",
             "session.core_units",
             "session.audio_in_rate_hz",
+            "session.gain_note",
         ],
         &[
             ("session.state", "Where the session is."),
@@ -263,6 +273,7 @@ fn session_shape(tables: u8) -> StackShape {
             ("session.audio_in_lost", "The samples of the audio that the host gave to the session and that the graph did not take in time: the oldest go first."),
             ("session.audio_in_rate_hz", "The rate of the audio that the graph of the session takes from the host without conversion, such as a microphone. It has a value while the graph has a host audio input and the session can transmit."),
             ("session.audio_in_wanted", "True while a transmission that sends the host audio runs or push-to-talk is pressed: the host opens its microphone and gives the audio only then."),
+            ("session.gain_note", "What the engine did last to the gain of the radio for the stack of the session, for people to read: that it switched the RF amplifier on for weak signals, or off again after an overload. Absent while it did nothing worth a note."),
         ],
     ));
     if tables >= 1 {

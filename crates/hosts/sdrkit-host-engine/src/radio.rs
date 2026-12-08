@@ -118,6 +118,8 @@ pub(crate) struct Radio {
     rate_given_back: Arc<AtomicBool>,
     /// The phase of the hop of the radio ([`crate::hop`]).
     pub(crate) hop: Arc<HopGate>,
+    /// The values that the host gave a gain control of the radio ([`crate::gain::is_gain_control`]) since the radio opened.
+    pub(crate) gain_by_hand: AtomicU64,
 }
 
 impl Radio {
@@ -159,6 +161,7 @@ impl Radio {
             auto_rate,
             rate_given_back,
             hop,
+            gain_by_hand: AtomicU64::new(0),
         })
     }
 }
@@ -408,6 +411,27 @@ impl RadioOwner {
         self.radio.values().map_or((0.0, false, 0.0), |v| {
             (v.get(&dc::GAIN), v.get(&dc::AGC), v.get(&dc::BANDWIDTH))
         })
+    }
+
+    /// The value of the setting `key` of the radio. `None` for a radio without it, or with a fixed one.
+    pub(crate) fn setting_value(&self, key: &str) -> Option<Value> {
+        let schema = self.radio.schema();
+        let id = schema.id(key).ok()?;
+        if schema.setting(id)?.fixed {
+            return None;
+        }
+        self.radio.values()?.value(id).cloned()
+    }
+
+    /// Sets the setting `key` of the radio to `value` for the engine, and returns the value in force afterwards: a
+    /// radio that a server holds answers with the value of the server. `None` for a radio without the setting, or with
+    /// a fixed one, and for a value that the radio refuses.
+    pub(crate) fn set_and_read(&mut self, key: &str, value: &Value) -> Option<Value> {
+        self.setting_value(key)?;
+        let id = self.radio.schema().id(key).ok()?;
+        self.radio.schema().check(id, value).ok()?;
+        self.apply_radio(id, value).ok()?;
+        self.setting_value(key)
     }
 
     /// Carries out the request `request` of the client of a share that steers the radio. A rate goes in as a rate that

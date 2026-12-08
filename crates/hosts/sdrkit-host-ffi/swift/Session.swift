@@ -1,4 +1,4 @@
-// sdrkit: the typed interface of the settings that every session has, version 1.5. MIT licence.
+// sdrkit: the typed interface of the settings that every session has, version 1.6. MIT licence.
 // Written from the interface description of the family. Do not edit.
 
 import SDRKitC
@@ -6,7 +6,7 @@ import SDRKitC
 /// The version of the family that this file describes.
 public enum SessionInterface {
     public static let major = 1
-    public static let minor = 5
+    public static let minor = 6
 }
 
 /// The state and the counts of a session.
@@ -77,6 +77,8 @@ public struct SessionFields {
     public var audioInRateHz: Double?
     /// True while a transmission that sends the host audio runs or push-to-talk is pressed: the host opens its microphone and gives the audio only then.
     public var audioInWanted: Bool
+    /// What the engine did last to the gain of the radio for the stack of the session, for people to read: that it switched the RF amplifier on for weak signals, or off again after an overload. Absent while it did nothing worth a note.
+    public var gainNote: String?
 
     init(_ c: sdrkit_session_fields) {
         state = State(rawValue: c.state)
@@ -109,6 +111,7 @@ public struct SessionFields {
         audioInLost = c.audio_in_lost
         audioInRateHz = c.has_audio_in_rate_hz ? c.audio_in_rate_hz : nil
         audioInWanted = c.audio_in_wanted
+        gainNote = c.has_gain_note ? sdrkitText(c.gain_note) : nil
     }
 
     /// The result fields of the snapshot of `handle`, or the code of the error.
@@ -492,5 +495,14 @@ public enum SessionSettings {
     }
     public static func setSessionSolo(_ handle: SDRKIT_HANDLE, _ value: Bool) -> Result<Void, SDRKitCode> {
         sdrkitResult(sdrkit_typed_setting_set_bool(handle, "solo", value))
+    }
+    /// Gain set for the stack.
+    public static func sessionGainByStack(_ handle: SDRKIT_HANDLE) -> Result<Bool, SDRKitCode> {
+        var v: Bool = false
+        let code = sdrkit_typed_setting_get_bool(handle, "gain_by_stack", &v)
+        return code == SDRKIT_OK ? .success(v) : .failure(SDRKitCode(code: code))
+    }
+    public static func setSessionGainByStack(_ handle: SDRKIT_HANDLE, _ value: Bool) -> Result<Void, SDRKitCode> {
+        sdrkitResult(sdrkit_typed_setting_set_bool(handle, "gain_by_stack", value))
     }
 }

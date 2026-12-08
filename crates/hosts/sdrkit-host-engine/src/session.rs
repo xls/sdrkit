@@ -69,6 +69,9 @@ pub const PAN: Setting<field::F64> = Setting::new("pan", "Pan", "", 0.0).range(-
 pub const MUTE: Setting<field::Bool> = Setting::new("mute", "Mute", "", false);
 /// Only the solo sessions sound in the bank's mix.
 pub const SOLO: Setting<field::Bool> = Setting::new("solo", "Solo", "", false);
+/// The engine sets the gain of the radio as the stack of the session wants it ([`crate::gain`]).
+pub const GAIN_BY_STACK: Setting<field::Bool> =
+    Setting::new("gain_by_stack", "Gain set for the stack", "", true).help("The engine sets the gain of the radio as the stack wants it: the automatic gain of the radio, a high fixed gain that is raised until the noise is well above the steps of the converter, or a gain found once from the level and held. For a high gain it switches the RF amplifier of the radio on while the stack runs, and off again when the session ends. It counts on a radio with a gain that only this session reads. A gain, an automatic gain, a gain stage or an amplifier that the host sets on the radio ends it for the session. Off leaves the radio as the host set it.");
 
 sdrkit_core::settings! {
     /// The settings of every session. The settings of its receiver follow them.
@@ -91,6 +94,8 @@ sdrkit_core::settings! {
         Mute = MUTE,
         /// [`SOLO`].
         Solo = SOLO,
+        /// [`GAIN_BY_STACK`].
+        GainByStack = GAIN_BY_STACK,
     }
 }
 
@@ -155,6 +160,10 @@ pub const SNR: Field<field::F64> = Field::new("session.snr_db", "SNR", "dB");
 pub const LEVEL: Field<field::F64> = Field::new("session.level_dbfs", "Level", "dBFS");
 /// The offset of the signal from the tuned frequency that the receiver measures, from the status of its results.
 pub const OFFSET: Field<field::Hz> = Field::new("session.offset_hz", "Offset", "Hz");
+
+/// What the engine did last to the gain of the radio for the stack of the session ([`GAIN_BY_STACK`]), for people to
+/// read. Absent while it did nothing worth a note.
+pub const GAIN_NOTE: Field<field::Text> = Field::new("session.gain_note", "Gain note", "");
 
 /// The share of one core that the stack of the session takes now, all its threads together.
 pub const SHARE: Field<field::F64> = Field::new("session.share", "Processor share", "");
@@ -321,7 +330,7 @@ pub static STAGES: sdrkit_core::TableDef = sdrkit_core::TableDef {
 };
 
 /// The result fields of every session, after those of its receiver.
-pub(crate) const OWN_FIELDS: [&dyn sdrkit_core::Declare; 30] = [
+pub(crate) const OWN_FIELDS: [&dyn sdrkit_core::Declare; 31] = [
     &STATE,
     &SAMPLES,
     &DROPPED,
@@ -352,6 +361,7 @@ pub(crate) const OWN_FIELDS: [&dyn sdrkit_core::Declare; 30] = [
     &AUDIO_IN_LOST,
     &AUDIO_IN_RATE,
     &AUDIO_IN_WANTED,
+    &GAIN_NOTE,
 ];
 
 /// The events a session keeps for the host. The oldest go first.
@@ -975,6 +985,8 @@ pub(crate) struct Link {
     generation: AtomicU64,
     fresh: Mutex<Fresh>,
     samples: AtomicU64,
+    /// The time of the samples that the receiver was fed, ns of signal.
+    signal_ns: AtomicU64,
     pub(crate) dropped: Arc<AtomicU64>,
     /// The events lost on the way to the host, and those of them that no [`EVENTS_NOT_DELIVERED`] event has told of yet.
     events_lost: AtomicU64,
@@ -1332,6 +1344,10 @@ pub(crate) struct Session {
     pub(crate) by: By,
     /// The host's positions in the streams, and its taps.
     pub(crate) readers: Mutex<Readers>,
+    /// The count of the values that the host gave the gain controls of the radio of the session
+    /// ([`crate::radio::Radio::gain_by_hand`]) when the session started, took another stack or had its setting
+    /// [`GAIN_BY_STACK`] set on: a value after it ends the gain rule of the session.
+    pub(crate) gain_base: AtomicU64,
     /// The copy of the receiver that the host reads, and those of the components of its graph by handle.
     stack: Mutex<Mirror>,
     components: Mutex<Vec<Mirror>>,
@@ -1447,6 +1463,7 @@ impl Session {
             generation: AtomicU64::new(0),
             fresh: Mutex::default(),
             samples: AtomicU64::new(0),
+            signal_ns: AtomicU64::new(0),
             dropped: Arc::new(AtomicU64::new(0)),
             events_lost: AtomicU64::new(0),
             events_untold: AtomicU64::new(0),
@@ -1491,6 +1508,7 @@ impl Session {
             input,
             by,
             readers: Mutex::default(),
+            gain_base: AtomicU64::new(0),
             stack: Mutex::default(),
             components: Mutex::default(),
         })
@@ -1615,6 +1633,25 @@ impl Session {
         Ok(())
     }
 
+    /// The time of the samples that the receiver was fed so far, ns of signal.
+    pub(crate) fn signal_ns(&self) -> u64 {
+        self.link.signal_ns.load(Ordering::Relaxed)
+    }
+
+    /// The noise (the result field `noise_dbfs`) and the level of the status that the receiver measures now, read
+    /// between two blocks. The noise is `None` for a receiver that does not declare the field, and `Some(None)` while
+    /// the field has no value.
+    pub(crate) fn measured(&self) -> (Option<Option<f64>>, Option<f64>) {
+        self.link
+            .with_run(|run| {
+                let r = run.rx.results();
+                let declared = r.decl().field_id(keys::NOISE_DBFS.key).is_some();
+                let noise = declared.then(|| r.fields().get(&keys::NOISE_DBFS));
+                (noise, r.status().level_dbfs.map(f64::from))
+            })
+            .unwrap_or((None, None))
+    }
+
     /// True once the session's thread has ended.
     pub(crate) fn finished(&self) -> bool {
         lock(&self.thread)
@@ -1681,6 +1718,16 @@ impl SessionControl {
             self.events.push_back(e);
         }
         self.link.lost_events(lost);
+    }
+
+    /// The number of the receiver that the host gave the session last.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Shows `text` in the field [`GAIN_NOTE`]. `None` clears it.
+    pub(crate) fn gain_note(&mut self, text: Option<&str>) {
+        self.results.fields_mut().opt(&GAIN_NOTE, text);
     }
 
     /// Clears the refusal of the last request of the receiver: the engine carried out the request that followed it.
@@ -2127,6 +2174,8 @@ impl Owner for SessionControl {
                 *lock(&self.link.demand.spec) = self.spectrum_spec();
                 self.link.feed.demand_changed();
             }
+            // The control thread reads the value at its next tick ([`crate::gain`]).
+            Some(SessionSetting::GainByStack) => {}
             None => self
                 .link
                 .send(Control::Set(SettingId(id.0 - self.own), value.clone())),
@@ -2250,6 +2299,10 @@ pub(crate) fn run(
             run.record(&b, &out);
             link.samples
                 .fetch_add(b.samples().len() as u64, Ordering::Relaxed);
+            if b.rate_hz > 0.0 {
+                let ns = b.samples().len() as f64 / b.rate_hz * 1e9;
+                link.signal_ns.fetch_add(ns as u64, Ordering::Relaxed);
+            }
         } else if inside && Instant::now() >= next {
             run.feed(&idle, false, 0, &mut out);
             link.streams.pass_done();

@@ -78,7 +78,7 @@ struct TuneArgs {
     /// The sample rate: 2.4M, 250k, 2400000. Default: the stack's own.
     #[arg(long)]
     rate: Option<String>,
-    /// The gain in dB. Default: the radio's automatic gain.
+    /// The gain in dB. Default: the gain that the stack wants (the radio's automatic gain, a high gain or a held one).
     #[arg(long)]
     gain: Option<f64>,
     /// A setting of the stack or the radio, as key=value (radio.<key> or stack.<key> to say which). Repeat it.
@@ -170,7 +170,7 @@ enum UsbAction {
         /// The sample rate: 2.4M, 250k, 2400000.
         #[arg(long)]
         rate: Option<String>,
-        /// The gain in dB. Default: the radio's automatic gain.
+        /// The gain in dB. Default: the gain that the stack wants (the radio's automatic gain, a high gain or a held one).
         #[arg(long)]
         gain: Option<f64>,
         /// A setting of the radio, as key=value. Repeat it.
@@ -238,7 +238,7 @@ enum Command {
         /// The sample rate: 2.4M, 250k, 2400000.
         #[arg(long)]
         rate: Option<String>,
-        /// The gain in dB. Default: the radio's automatic gain.
+        /// The gain in dB. Default: the gain that the stack wants (the radio's automatic gain, a high gain or a held one).
         #[arg(long)]
         gain: Option<f64>,
         /// A setting of the radio or the stack, as key=value. Repeat it.

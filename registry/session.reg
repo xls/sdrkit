@@ -1,5 +1,5 @@
 # The interface of the stack family session. The registry test of the family writes this file.
-family session version=1.5
+family session version=1.6
 shape.SessionFields since=1.0
 shape.SessionFields.session.state type=choice(waiting,running,failed,stopped) unit= optional=no since=1.0
 shape.SessionFields.session.samples type=i64 unit= optional=no since=1.0
@@ -31,6 +31,7 @@ shape.SessionFields.session.media_lost type=i64 unit= optional=no since=1.3
 shape.SessionFields.session.audio_in_lost type=i64 unit= optional=no since=1.4
 shape.SessionFields.session.audio_in_rate_hz type=hz unit=Hz optional=yes since=1.4
 shape.SessionFields.session.audio_in_wanted type=bool unit= optional=no since=1.4
+shape.SessionFields.session.gain_note type=text unit= optional=yes since=1.6
 shape.ComponentLoadRow since=1.1
 shape.ComponentLoadRow.section type=text unit= optional=no since=1.1
 shape.ComponentLoadRow.stage type=text unit= optional=no since=1.1
@@ -103,3 +104,4 @@ session.setting.volume type=f64 unit= since=1.0
 session.setting.pan type=f64 unit= since=1.0
 session.setting.mute type=bool unit= since=1.0
 session.setting.solo type=bool unit= since=1.0
+session.setting.gain_by_stack type=bool unit= since=1.6

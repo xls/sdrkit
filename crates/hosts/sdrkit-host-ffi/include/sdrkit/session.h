@@ -1,5 +1,5 @@
 /*
- * sdrkit: the typed interface of the settings that every session has, version 1.5. MIT licence.
+ * sdrkit: the typed interface of the settings that every session has, version 1.6. MIT licence.
  *
  * Written from the interface description of the family. Do not edit.
  *
@@ -35,7 +35,7 @@
 
 // The version of the family that this header describes.
 #define SDRKIT_SESSION_VERSION_MAJOR 1
-#define SDRKIT_SESSION_VERSION_MINOR 5
+#define SDRKIT_SESSION_VERSION_MINOR 6
 
 // The options of the setting "spectrum_size" of the stack "session".
 typedef enum sdrkit_session_spectrum_size {
@@ -187,6 +187,10 @@ typedef struct sdrkit_session_fields {
   bool audio_in_wanted;
   // The events lost because the host did not take them in time: the oldest go first. An event `session.events_lost` tells of each loss.
   int64_t events_lost;
+  // True if `gain_note` holds a value.
+  bool has_gain_note;
+  // What the engine did last to the gain of the radio for the stack of the session, for people to read: that it switched the RF amplifier on for weak signals, or off again after an overload. Absent while it did nothing worth a note.
+  sdrkit_string gain_note;
 } sdrkit_session_fields;
 
 // A row of the table "session.components" (Components).
@@ -498,6 +502,14 @@ static inline int32_t sdrkit_session_get_solo(SDRKIT_HANDLE handle, bool *value)
 }
 static inline int32_t sdrkit_session_set_solo(SDRKIT_HANDLE handle, bool value) {
   return sdrkit_typed_setting_set_bool(handle, "solo", value);
+}
+
+// The setting "gain_by_stack" (Gain set for the stack) of every session. The engine sets the gain of the radio as the stack wants it: the automatic gain of the radio, a high fixed gain that is raised until the noise is well above the steps of the converter, or a gain found once from the level and held. For a high gain it switches the RF amplifier of the radio on while the stack runs, and off again when the session ends. It counts on a radio with a gain that only this session reads. A gain, an automatic gain, a gain stage or an amplifier that the host sets on the radio ends it for the session. Off leaves the radio as the host set it.
+static inline int32_t sdrkit_session_get_gain_by_stack(SDRKIT_HANDLE handle, bool *value) {
+  return sdrkit_typed_setting_get_bool(handle, "gain_by_stack", value);
+}
+static inline int32_t sdrkit_session_set_gain_by_stack(SDRKIT_HANDLE handle, bool value) {
+  return sdrkit_typed_setting_set_bool(handle, "gain_by_stack", value);
 }
 
 // Fills `fields` with the result fields of the snapshot of `handle`.

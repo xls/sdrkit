@@ -927,6 +927,9 @@ impl Shared {
             .session(id)
             .ok_or(EngineError::NoSuchOwner(OwnerRef::Session(id)))?;
         s.replace(rx, Some(wanted), sub)?;
+        // The gain rule of the stack before ends: the rule of the new stack begins at the next tick.
+        self.end_gain(id);
+        self.gain_from_now(&s);
         self.set_session_stack(id, Some(wanted.id));
         self.tell_scan(id);
         Ok(true)

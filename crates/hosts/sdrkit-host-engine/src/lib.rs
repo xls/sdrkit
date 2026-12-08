@@ -14,6 +14,7 @@ mod drive;
 mod engine_owner;
 mod error;
 mod feed;
+mod gain;
 mod graph_net;
 mod hop;
 mod host;
@@ -36,6 +37,7 @@ mod typed;
 pub use catalog::{
     COMPONENT_KINDS, DRIVERS, RADIOS, SERVICES, SESSIONS, STACKS, STACK_SIGNALS, SUBMODES,
 };
+pub use gain::is_gain_control;
 pub use engine_owner::{
     EngineCommand, EngineSetting, BACKEND_FFT, BACKEND_FIR, BACKEND_LDPC, BACKEND_RESAMPLE,
     BACKEND_RS, BACKEND_VITERBI, BENCHMARKS, BENCH_COMPONENTS, BENCH_CONNECTIONS, BENCH_STAGES,
@@ -62,7 +64,8 @@ pub use share::{
 pub use request::{RequestKind, REQUEST, REQUESTS};
 pub use session::{
     Input, SessionSetting, SessionState, AUDIO_IN_LOST, AUDIO_IN_RATE, AUDIO_IN_WANTED, AUDIO_LOST,
-    DROPPED, EVENTS_LOST, EVENTS_NOT_DELIVERED, NOT_DELIVERED, PROBLEM, REQUEST_PROBLEM, SAMPLES,
+    DROPPED, EVENTS_LOST, EVENTS_NOT_DELIVERED, GAIN_BY_STACK, GAIN_NOTE, NOT_DELIVERED, PROBLEM,
+    REQUEST_PROBLEM, SAMPLES,
     SPECTRUM, SPECTRUM_FPS, SPECTRUM_SIZE, SPECTRUM_WINDOW, STATE, TRANSMIT_LOST, TUNED, UNLISTED,
 };
 pub use session::{
@@ -200,6 +203,9 @@ pub(crate) struct Shared {
     followers: Mutex<Vec<Follower>>,
     /// The hops of the sessions: at most one on a radio.
     hops: Mutex<Vec<hop::Hop>>,
+    /// The gain rules of the sessions ([`gain`]). In the lock order it comes after `hop_moves` and before the tables of
+    /// handles: it is held over a step of a rule, which reads a session and sets its radio.
+    gains: Mutex<Vec<gain::GainRule>>,
     /// Held while a hop moves its radio or ends, so that a hop that ends does not move its radio again.
     hop_moves: Mutex<()>,
     /// The session that the scanner tunes, and what it ran when the scan started.
@@ -1161,6 +1167,7 @@ impl Engine {
             services,
             followers: Mutex::default(),
             hops: Mutex::default(),
+            gains: Mutex::default(),
             hop_moves: Mutex::default(),
             scan_home: Mutex::default(),
             scan_spectrum: Mutex::default(),
@@ -2086,6 +2093,7 @@ impl Drop for Engine {
         if let Some(t) = self.control.take() {
             let _ = t.join();
         }
+        self.shared.end_gains();
         let shares: Vec<_> = lock(&self.shared.shares)
             .iter()
             .map(|(_, s)| Arc::clone(s))
@@ -2169,6 +2177,13 @@ impl Shared {
             OwnerRef::Engine => Ok(self.engine.host(f)),
             OwnerRef::Radio(id) => {
                 let radio = self.radio(id).ok_or_else(gone)?;
+                // A gain control that the host sets ends the gain rule of the session that reads the radio.
+                let f = |o: &mut dyn Owner| {
+                    f(&mut gain::HandWatch {
+                        owner: o,
+                        radio: &radio,
+                    })
+                };
                 let r = if radio.driver == SYNTH {
                     // A value that the test signal refuses is not set: the signal plays on as it was.
                     let sid = signal_id(&radio.address);
@@ -2225,10 +2240,12 @@ impl Shared {
                 };
                 // The session takes a new frequency at the first sample of the move of the radio, if one follows: the
                 // radio is told first.
-                let (r, before, after) = {
+                let by_stack = |o: &dyn Owner| o.values().is_some_and(|v| v.get(&GAIN_BY_STACK));
+                let (r, before, after, given_back) = {
                     let mut c = s.owner();
                     c.hold_tunes();
                     let before = tuned(&*c);
+                    let ruled = by_stack(&*c);
                     let r = if signal.is_some() {
                         f(&mut SignalGuard {
                             owner: &mut *c,
@@ -2237,8 +2254,12 @@ impl Shared {
                     } else {
                         f(&mut *c)
                     };
-                    (r, before, tuned(&*c))
+                    (r, before, tuned(&*c), !ruled && by_stack(&*c))
                 };
+                // The host gives the gain back to the stack: the values that it set before do not count.
+                if given_back {
+                    self.gain_from_now(&s);
+                }
                 // A new frequency of the session moves the radio if the band of the radio does not hold it. A scan
                 // that tuned the session does not put it back afterwards: the frequency of the caller stays.
                 if after.to_bits() != before.to_bits() {
@@ -2692,6 +2713,7 @@ impl Shared {
             Arc::clone(&self.transmit_allowed),
             Arc::clone(&self.cores),
         )?);
+        self.gain_from_now(&session);
         let id = SessionId::new(lock(&self.sessions).insert(Arc::clone(&session)));
         let (tx, blocks) = sync_channel(feed.queue());
         session
@@ -2764,6 +2786,7 @@ impl Shared {
             .ok_or(EngineError::NoSuchOwner(OwnerRef::Session(id)))?;
         self.end_hop(id);
         s.stop();
+        self.end_gain(id);
         s.link.feed.unsubscribe(id.to_u64());
         set_state(&mut self.engine.lock(), id, SessionState::Stopped);
         Ok(())
@@ -2904,6 +2927,7 @@ impl Shared {
         self.step_devices(now);
         self.step_shares(now);
         self.step_hops();
+        self.step_gains();
         self.close_ended();
         self.expire_followers(now);
         if !work.tick.problems.is_empty() {

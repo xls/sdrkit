@@ -139,9 +139,23 @@ fn assign<'a>(
     Ok(of_stack.then_some(key))
 }
 
+/// True if `text` (`key=value`) names a gain control of the radio: the gain, the automatic gain, a gain stage or the
+/// amplifier, with `radio.` before it or as a key that the stack with the settings `stack` does not have.
+fn names_gain(text: &str, stack: &Values) -> bool {
+    let Ok((k, _)) = text::key_value(text) else {
+        return false;
+    };
+    match (k.strip_prefix("radio."), k.strip_prefix("stack.")) {
+        (Some(key), _) => sdrkit_host_engine::is_gain_control(key),
+        (_, Some(_)) => false,
+        _ => stack.schema().id(k).is_err() && sdrkit_host_engine::is_gain_control(k),
+    }
+}
+
 /// Opens the radio of `source` and starts stack `desc` on it with the settings of `tune`. The engine tunes the session to
 /// the frequency of `tune` or to the stack's default. The radio opens with the rate in `tune`; without one the rate stays
-/// on Automatic and follows the stack.
+/// on Automatic and follows the stack. A gain, or a setting of a gain control of the radio, in `tune` is the gain of the
+/// user: the session then leaves the gain of the radio alone (its setting `gain_by_stack` goes off).
 ///
 /// With `regional`, the stack starts from the preset that the region data has for it: the settings and the frequency of
 /// the region, each replaced by a setting or a frequency of `tune`. A note on `out` names the frequency. A stack that
@@ -283,6 +297,18 @@ pub fn start(
             return Err(e);
         }
     };
+    if tune.gain.is_some() || tune.set.iter().any(|s| names_gain(s, &values)) {
+        let key = sdrkit_host_engine::GAIN_BY_STACK.field.key;
+        if let Err(e) = engine.set(OwnerRef::Session(session), key, false) {
+            let live = Live {
+                radio: Some(radio_id),
+                session,
+                stack: Some(desc.id),
+            };
+            let _ = end(engine, &live);
+            return Err(e.into());
+        }
+    }
     Ok(Live {
         radio: Some(radio_id),
         session,
@@ -341,6 +367,8 @@ struct Seen {
     last_fields: Option<Record>,
     field_texts: Vec<String>,
     last_log: Option<String>,
+    /// The note of the session about the gain of the radio that was printed last.
+    gain_note: Option<String>,
     status: String,
 }
 
@@ -469,6 +497,15 @@ fn changes(o: &dyn Owner, seen: &mut Seen, json: bool, verbose: bool, now: f64) 
     }
     if let Some(l) = log.back() {
         seen.last_log = Some(l.clone());
+    }
+    let note = r.fields().get(&sdrkit_host_engine::GAIN_NOTE);
+    if note.is_some() && note != seen.gain_note.as_deref() {
+        if json {
+            c.json.push(json!({ "log": note }));
+        } else {
+            c.lines.push(format!("| {}", note.unwrap_or_default()));
+        }
+        seen.gain_note = note.map(str::to_owned);
     }
     seen.results = r.change_counter();
     c
@@ -913,7 +950,25 @@ pub fn tap(
 
 #[cfg(test)]
 mod tests {
-    use super::words;
+    use super::{names_gain, words};
+    use sdrkit_core::publish::field;
+    use sdrkit_core::{DeclareSetting, Schema, Setting, Values};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_setting_names_a_gain_control_of_the_radio_unless_the_stack_has_the_key() {
+        const GAIN: Setting<field::F64> = Setting::new("gain", "Gain", "", 1.0);
+        let stack = |decls| Values::defaults(&Arc::new(Schema::new(decls).unwrap()));
+        let (plain, with_gain) = (stack(Vec::new()), stack(vec![GAIN.decl()]));
+        for text in ["radio.gain=40", "gain=40", "lna_gain=16", "radio.amp=true", "agc=false"] {
+            assert!(names_gain(text, &plain), "{text}");
+        }
+        for text in ["stack.gain=2", "radio.centre_hz=100e6", "squelch=3", "gain"] {
+            assert!(!names_gain(text, &plain), "{text}");
+        }
+        assert!(!names_gain("gain=2", &with_gain));
+        assert!(names_gain("radio.gain=40", &with_gain));
+    }
 
     #[test]
     fn a_quoted_value_is_one_word() {
