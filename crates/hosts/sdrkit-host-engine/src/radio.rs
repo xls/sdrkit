@@ -389,7 +389,7 @@ impl RadioOwner {
         let id = EngineError::id_of(self.radio.schema(), sdrkit_driver_core::RATE.field.key)?;
         let r = self.radio.apply(id, &Value::Hz(rate_hz));
         self.sync();
-        r.map_err(|e| EngineError::setting(self.radio.schema(), e))
+        r.map_err(|e| EngineError::refused(&self.radio, e))
     }
 
     /// What the radio can do.
@@ -436,7 +436,7 @@ impl RadioOwner {
         let id = EngineError::id_of(self.radio.schema(), key)?;
         let checked = self.radio.schema().check(id, &value);
         let r = checked.and_then(|()| self.apply_radio(id, &value));
-        r.map_err(|e| EngineError::setting(self.radio.schema(), e))
+        r.map_err(|e| EngineError::refused(&self.radio, e))
     }
 
     fn sync(&self) {
