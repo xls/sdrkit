@@ -133,7 +133,32 @@ pub(crate) struct ListenerShared {
 
 pub(crate) struct ListenerEntry {
     pub shared: Arc<ListenerShared>,
-    pub thread: Option<JoinHandle<()>>,
+    /// The thread gives the socket back when it ends.
+    pub thread: Option<JoinHandle<Box<dyn Listener>>>,
+}
+
+/// A listener that was stopped with its socket kept open ([`crate::Hub::park`]): a connection that arrives waits in
+/// the socket until a hub takes the listener again ([`crate::Hub::resume`]). Dropping it closes the socket.
+pub struct Parked {
+    socket: Box<dyn Listener>,
+    shared: Arc<ListenerShared>,
+    /// The address of the hub that it listened for, to compare only.
+    of: usize,
+}
+
+impl std::fmt::Debug for Parked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Parked")
+            .field("id", &self.shared.id)
+            .finish()
+    }
+}
+
+impl Parked {
+    /// The id that the listener had in its hub.
+    pub fn id(&self) -> u64 {
+        self.shared.id
+    }
 }
 
 /// Opens a listener and starts its thread.
@@ -145,17 +170,33 @@ pub(crate) fn start(
     control: Arc<dyn Control>,
 ) -> Result<ListenerInfo, ServeError> {
     let l = transport.listen(&listen.host, listen.port)?;
-    let shared = Arc::new(ListenerShared {
+    let shared = new_shared(inner, l.as_ref(), protocol.name());
+    run(inner, l, shared, listen.allow.clone(), protocol, control)
+}
+
+fn new_shared(inner: &Inner, l: &dyn Listener, protocol: &'static str) -> Arc<ListenerShared> {
+    Arc::new(ListenerShared {
         id: inner.next_id(),
         addr: l.local_addr(),
-        protocol: protocol.name(),
+        protocol,
         since: SystemTime::now(),
         accepted: AtomicU64::new(0),
         refused_allow: AtomicU64::new(0),
         refused_full: AtomicU64::new(0),
         closed_bytes: AtomicU64::new(0),
         stop: AtomicBool::new(false),
-    });
+    })
+}
+
+/// Starts the thread of a listener on its socket `l`.
+fn run(
+    inner: &Arc<Inner>,
+    l: Box<dyn Listener>,
+    shared: Arc<ListenerShared>,
+    allow: Vec<Cidr>,
+    protocol: Arc<dyn Protocol>,
+    control: Arc<dyn Control>,
+) -> Result<ListenerInfo, ServeError> {
     let info = ListenerInfo {
         id: shared.id,
         addr: shared.addr,
@@ -163,7 +204,7 @@ pub(crate) fn start(
     let run = Run {
         inner: inner.clone(),
         shared: shared.clone(),
-        allow: listen.allow.clone(),
+        allow,
         protocol,
         control,
     };
@@ -178,6 +219,38 @@ pub(crate) fn start(
     Ok(info)
 }
 
+/// Stops every listener of `inner` and keeps the sockets.
+pub(crate) fn park(inner: &Arc<Inner>) -> Vec<Parked> {
+    let all: Vec<ListenerEntry> = lock(&inner.listeners).drain(..).collect();
+    all.into_iter()
+        .filter_map(|l| {
+            let shared = l.shared.clone();
+            finish(l).map(|socket| Parked {
+                socket,
+                shared,
+                of: Arc::as_ptr(inner) as usize,
+            })
+        })
+        .collect()
+}
+
+/// Starts a parked listener again for `inner`. In the hub that it was parked in it keeps its id and its counters.
+pub(crate) fn resume(
+    inner: &Arc<Inner>,
+    parked: Parked,
+    allow: Vec<Cidr>,
+    protocol: Arc<dyn Protocol>,
+    control: Arc<dyn Control>,
+) -> Result<ListenerInfo, ServeError> {
+    let shared = if parked.of == Arc::as_ptr(inner) as usize {
+        parked.shared.stop.store(false, Ordering::Release);
+        parked.shared
+    } else {
+        new_shared(inner, parked.socket.as_ref(), protocol.name())
+    };
+    run(inner, parked.socket, shared, allow, protocol, control)
+}
+
 struct Run {
     inner: Arc<Inner>,
     shared: Arc<ListenerShared>,
@@ -187,7 +260,7 @@ struct Run {
 }
 
 impl Run {
-    fn run(self, mut l: Box<dyn Listener>) {
+    fn run(self, mut l: Box<dyn Listener>) -> Box<dyn Listener> {
         while !self.shared.stop.load(Ordering::Acquire) && !self.inner.stop.load(Ordering::Acquire)
         {
             housekeep(&self.inner);
@@ -197,6 +270,7 @@ impl Run {
                 Err(_) => std::thread::sleep(ACCEPT_POLL * 10),
             }
         }
+        l
     }
 
     fn refuse(&self, conn: &dyn Conn, why: Refusal) {
@@ -318,11 +392,10 @@ pub(crate) fn stop_all(inner: &Inner) {
     }
 }
 
-fn finish(mut l: ListenerEntry) {
+/// Stops the thread of `l`. The socket of the listener, which closes when it is dropped.
+fn finish(mut l: ListenerEntry) -> Option<Box<dyn Listener>> {
     l.shared.stop.store(true, Ordering::Release);
-    if let Some(t) = l.thread.take() {
-        let _ = t.join();
-    }
+    l.thread.take().and_then(|t| t.join().ok())
 }
 
 #[cfg(test)]

@@ -723,6 +723,9 @@ pub(crate) struct ShareState {
     /// The value of each stage of [`Limits::stages`] on the radio, thousandths of a dB (1000 for an amplifier on), or
     /// [`STAGE_FOLLOWS_MDB`] while the stage follows the gain.
     stage_mdb: Vec<std::sync::atomic::AtomicI64>,
+    /// For each stage of [`Limits::stages`] that is a switch (an amplifier) and that a client changed: what it was
+    /// before the first change. It goes back to that when no client is connected.
+    switch_before: Mutex<Vec<Option<bool>>>,
     /// The mean and the peak power of the last block of the radio, dBFS, as f32 bits.
     level_bits: AtomicU32,
     peak_bits: AtomicU32,
@@ -1284,18 +1287,28 @@ impl ShareOwner {
 
     /// Starts listener `l` on the hub that runs, and the discovery answer for a SoapyRemote listener that other
     /// machines can reach. Returns the port.
-    fn start_listener(&mut self, l: &mut KeptListener) -> Result<u16, ServeError> {
+    /// Starts listener `l` in the hub, on the socket of `parked` if the listener has one from the hub before.
+    fn start_listener(
+        &mut self,
+        l: &mut KeptListener,
+        parked: Option<sdrkit_serve_core::Parked>,
+    ) -> Result<u16, ServeError> {
         let hub = self.hub.as_ref().ok_or(ServeError::Thread)?;
-        let info = hub.listen(
-            &self.net,
-            &Listen {
-                host: l.host.clone(),
-                port: l.port,
-                allow: self.allow.clone(),
-            },
-            self.protocol(l.protocol, &l.host),
-            Arc::new(Policy(Arc::clone(&self.state))),
-        )?;
+        let protocol = self.protocol(l.protocol, &l.host);
+        let policy = Arc::new(Policy(Arc::clone(&self.state)));
+        let info = match parked {
+            Some(p) => hub.resume(p, self.allow.clone(), protocol, policy)?,
+            None => hub.listen(
+                &self.net,
+                &Listen {
+                    host: l.host.clone(),
+                    port: l.port,
+                    allow: self.allow.clone(),
+                },
+                protocol,
+                policy,
+            )?,
+        };
         l.hub_id = info.id;
         l.port = info.addr.port();
         if l.protocol == ShareProtocol::SoapyRemote
@@ -1310,8 +1323,23 @@ impl ShareOwner {
     }
 
     /// Makes the hub for the format and the rate in force, hands its feeder to the sink of the session, and starts the
-    /// kept listeners again on their ports. The clients of the hub before are disconnected.
-    fn make_hub(&mut self) {
+    /// kept listeners again on their ports. The clients of the hub before are disconnected. The sockets of the
+    /// listeners stay open from one hub to the next: a client that connects in between waits and is not refused.
+    /// With `idle_only`, a hub that has a client is left as it is.
+    fn make_hub(&mut self, idle_only: bool) {
+        let mut parked = self.hub.as_ref().map(Hub::park).unwrap_or_default();
+        // A client can connect until the listeners are parked: the look at the clients comes after.
+        let busy = |h: &Hub| h.snapshot().clients.iter().any(|c| !c.closed);
+        if idle_only && self.hub.as_ref().is_some_and(busy) {
+            let mut kept = std::mem::take(&mut self.listeners);
+            for l in &mut kept {
+                if let Some(i) = parked.iter().position(|p| p.id() == l.hub_id) {
+                    let _ = self.start_listener(l, Some(parked.swap_remove(i)));
+                }
+            }
+            self.listeners = kept;
+            return;
+        }
         self.ssdp = None;
         if let Some(mut old) = self.hub.take() {
             old.shutdown();
@@ -1355,21 +1383,25 @@ impl ShareOwner {
             }
         }
         let mut kept = std::mem::take(&mut self.listeners);
-        kept.retain_mut(|l| match self.start_listener(l) {
-            Ok(_) => true,
-            Err(e) => {
-                let reason = e.to_string();
-                self.keep(LISTEN_FAILED.event(
-                    self.clock.now(),
-                    0.0,
-                    &ListenFailedEvent {
-                        protocol: l.protocol,
-                        address: &l.host,
-                        port: i64::from(l.port),
-                        reason: &reason,
-                    },
-                ));
-                false
+        kept.retain_mut(|l| {
+            let i = parked.iter().position(|p| p.id() == l.hub_id);
+            let socket = i.map(|i| parked.swap_remove(i));
+            match self.start_listener(l, socket) {
+                Ok(_) => true,
+                Err(e) => {
+                    let reason = e.to_string();
+                    self.keep(LISTEN_FAILED.event(
+                        self.clock.now(),
+                        0.0,
+                        &ListenFailedEvent {
+                            protocol: l.protocol,
+                            address: &l.host,
+                            port: i64::from(l.port),
+                            reason: &reason,
+                        },
+                    ));
+                    false
+                }
             }
         });
         self.listeners = kept;
@@ -1454,6 +1486,13 @@ impl ShareOwner {
     /// Brings the share up to date at a tick: takes the tuning of the radio and whether a session of the host reads
     /// it, makes the hub again when the rate changed and no client is connected, and copies the counters and the
     /// events of the hub into the results. `now` is the wall time.
+    /// True while a client is connected, whether it has a stream or not.
+    fn connected(&self) -> bool {
+        self.hub
+            .as_ref()
+            .is_some_and(|h| h.snapshot().clients.iter().any(|c| !c.closed))
+    }
+
     fn tick(&mut self, now: f64, tuning: (f64, f64), host_reads: bool, rate_fixed: bool) {
         (self.rate_hz, self.centre_hz) = tuning;
         self.state.host_reads.store(host_reads, Ordering::Relaxed);
@@ -1464,7 +1503,7 @@ impl ShareOwner {
             .is_none_or(|h| h.snapshot().clients.iter().all(|c| c.closed));
         let stale = self.made != (self.wanted_format(), self.rate_hz);
         if self.rate_hz > 0.0 && stale && idle {
-            self.make_hub();
+            self.make_hub(true);
         }
         self.publish(now);
     }
@@ -1716,7 +1755,7 @@ impl Owner for ShareOwner {
             | ShareSetting::DropAfterS
             | ShareSetting::Allow
             | ShareSetting::Format => {
-                self.make_hub();
+                self.make_hub(false);
                 self.publish(self.clock.now());
             }
         }
@@ -1747,7 +1786,7 @@ impl Owner for ShareOwner {
                     port,
                     hub_id: 0,
                 };
-                let port = self.start_listener(&mut l).map_err(Self::failed)?;
+                let port = self.start_listener(&mut l, None).map_err(Self::failed)?;
                 let reply = ListenReply {
                     listener: int(l.number),
                     port: i64::from(port),
@@ -1834,6 +1873,41 @@ impl Share {
     /// Moves the events of the share into `out`. Does not wait for the lock of the owner.
     pub(crate) fn take_events(&self, out: &mut Vec<Event>) {
         out.extend(lock(&self.events).drain(..));
+    }
+}
+
+/// True if the switch setting `key` of the radio `o` is on. No value for a setting that is not a switch.
+fn switch_on(o: &dyn Owner, key: &str) -> Option<bool> {
+    let v = o.values()?;
+    match v.value(v.schema().id(key).ok()?) {
+        Some(Value::Bool(on)) => Some(*on),
+        _ => None,
+    }
+}
+
+/// Keeps what switch stage `i` of the radio `o` is now, before the first change of a client.
+fn keep_switch(o: &dyn Owner, st: &ShareState, i: i64) {
+    let Some(i) = usize::try_from(i).ok() else {
+        return;
+    };
+    let mut before = lock(&st.switch_before);
+    if let (Some((key, true)), Some(slot @ None)) = (st.limits.stages.get(i), before.get_mut(i)) {
+        *slot = switch_on(o, key);
+    }
+}
+
+/// Puts each amplifier of the radio `o` that a client switched back to what it was before, so that a client that
+/// ended without a word does not leave it on.
+fn restore_switches(o: &mut dyn Owner, st: &ShareState) {
+    let before: Vec<Option<bool>> = lock(&st.switch_before)
+        .iter_mut()
+        .map(Option::take)
+        .collect();
+    for (i, was) in before.into_iter().enumerate() {
+        let Some(was) = was else { continue };
+        if switch_on(o, &st.limits.stages[i].0) != Some(was) {
+            set_stage(o, &st.limits.stages, i as i64, i64::from(was) * 1000);
+        }
     }
 }
 
@@ -2138,6 +2212,7 @@ impl Shared {
                 .iter()
                 .map(|_| std::sync::atomic::AtomicI64::new(STAGE_FOLLOWS_MDB))
                 .collect(),
+            switch_before: Mutex::new(vec![None; stages.len()]),
             level_bits: AtomicU32::new(f32::NAN.to_bits()),
             peak_bits: AtomicU32::new(f32::NAN.to_bits()),
             log: Mutex::new(VecDeque::with_capacity(REQUEST_LOG)),
@@ -2200,7 +2275,7 @@ impl Shared {
             refusals: Vec::new(),
             rtl_tuner: rtl_tuner(&caps.name),
         };
-        owner.make_hub();
+        owner.make_hub(false);
         owner.publish(self.facilities.clock.now());
         let share = Arc::new(Share {
             owner: Kept::new(owner),
@@ -2238,6 +2313,11 @@ impl Shared {
             .ok_or(EngineError::NoSuchOwner(OwnerRef::Share(id)))?;
         // The threads of the clients take no lock of the engine, so they end while this thread waits for them.
         share.owner.lock().shut();
+        if let Some(radio) = self.radio(share.radio) {
+            if radio.feed.readers() == 0 {
+                restore_switches(&mut *radio.owner.lock(), &share.state);
+            }
+        }
         let session = self.session(share.session);
         if let Some(s) = &session {
             s.stop();
@@ -2319,9 +2399,18 @@ impl Shared {
                 continue;
             };
             let host_reads = radio.feed.readers() > 0;
+            // Before the requests are taken: a client that connects after this look has its requests in a later tick.
+            let connected = share.owner.lock().connected();
             let asked = std::mem::take(&mut *lock(&share.state.pending));
+            let st = &share.state;
             let (tuning, set) = {
                 let mut o = radio.owner.lock();
+                if host_reads {
+                    // The host steers the radio now, its amplifier with it.
+                    lock(&st.switch_before).fill(None);
+                } else if !connected && asked.is_empty() {
+                    restore_switches(&mut *o, st);
+                }
                 if !host_reads {
                     let asked = with_filters(&asked, share.state.limits.bandwidth);
                     for r in with_stages_released(asked, &share.state.limits.stages) {
@@ -2330,7 +2419,10 @@ impl Shared {
                             Request::Other {
                                 name: STAGE_REQUEST,
                                 args: [i, mdb],
-                            } => set_stage(&mut *o, &share.state.limits.stages, i, mdb),
+                            } => {
+                                keep_switch(&*o, st, i);
+                                set_stage(&mut *o, &st.limits.stages, i, mdb);
+                            }
                             _ => {
                                 let _ = o.remote(&r);
                             }
@@ -2351,7 +2443,6 @@ impl Shared {
                 }
                 (o.tuning(), o.gain_settings())
             };
-            let st = &share.state;
             st.rate_bits.store(tuning.0.to_bits(), Ordering::Relaxed);
             st.gain_bits.store(set.0.to_bits(), Ordering::Relaxed);
             st.agc.store(set.1, Ordering::Relaxed);

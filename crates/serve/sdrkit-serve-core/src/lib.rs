@@ -22,7 +22,7 @@ mod tx;
 pub use client::ClientHandle;
 pub use control::{Answer, Control, RefuseAll, Request};
 pub use hub::{Block, Config, Feeder, Gap, Hub};
-pub use listen::{allowed, BadCidr, Cidr, Listen, ListenerInfo};
+pub use listen::{allowed, BadCidr, Cidr, Listen, ListenerInfo, Parked};
 pub use outlet::{time_ns, write_patient, ConnOutlet, FrameInfo, Framer, Outlet, OutletError};
 pub use protocol::{Context, Parser, Protocol, Session};
 pub use slice::{Slice, SliceError};

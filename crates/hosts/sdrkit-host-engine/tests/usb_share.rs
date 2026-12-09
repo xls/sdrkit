@@ -1640,3 +1640,202 @@ fn a_served_hackrf_shows_its_gain_stages_and_takes_each_one() {
     second.stop();
     src.stop();
 }
+
+/// The value of setting `key` of radio `r`.
+fn radio_value(e: &Engine, r: RadioId, key: &str) -> Option<Value> {
+    e.owner(OwnerRef::Radio(r), |o| {
+        o.values()
+            .and_then(|v| v.schema().id(key).ok().and_then(|id| v.value(id).cloned()))
+    })
+    .unwrap()
+}
+
+/// Our SoapyRemote client of a served HackRF at `port`, started, with its values and the ring that keeps it reading.
+fn hackrf_client(
+    net: &FakeTransport,
+    port: u16,
+) -> (
+    Box<dyn sdrkit_driver_core::Source>,
+    Values,
+    sdrkit_driver_core::RingReader,
+) {
+    let mut src = soapy_client(net, port, 100e6, 2.4e6, false).unwrap();
+    let mut decls = src_schema().settings().to_vec();
+    decls.extend(src.settings());
+    let schema = Arc::new(sdrkit_core::Schema::new(decls).unwrap());
+    let mut v = Values::defaults(&schema);
+    for (key, value) in [
+        ("serverlog", Value::Bool(false)),
+        ("centre_hz", Value::Hz(100e6)),
+        ("rate", Value::Hz(2.4e6)),
+        ("agc", Value::Bool(false)),
+    ] {
+        v.set(schema.id(key).unwrap(), &value).unwrap();
+    }
+    let (w, r) = sdrkit_driver_core::ring(1 << 20, src.sample_type());
+    src.start(w).unwrap();
+    (src, v, r)
+}
+
+/// Sets the amplifier of a client's radio.
+fn client_amp(src: &mut Box<dyn sdrkit_driver_core::Source>, v: &mut Values, on: bool) {
+    let id = v.schema().id("amp").unwrap();
+    v.set(id, &Value::Bool(on)).unwrap();
+    src.apply(v).unwrap();
+}
+
+/// Waits until the amplifier of radio `r` is `on`.
+fn amp_is(e: &Engine, r: RadioId, on: bool) -> bool {
+    wait_for(5.0, || {
+        (radio_value(e, r, "amp") == Some(Value::Bool(on))).then_some(())
+    })
+    .is_some()
+}
+
+/// An amplifier that a client switched on goes off when the last client is gone, also for a client that ended without
+/// a stop. A client that connects as another leaves keeps the amplifier that it switched on.
+#[test]
+fn the_amplifier_goes_back_when_the_last_client_leaves() {
+    let net = FakeTransport::new();
+    let e = engine_with(Arc::new(net.clone()), Arc::new(hackrf_bus()));
+    assert!(e.settle(Duration::from_secs(5)));
+    let kind = e.find("driver.hackrf").unwrap();
+    let radio = e.open_radio("hackrf", "", &defaults(&e, kind)).unwrap();
+    let (_, sh) = share(&e, radio);
+    let (_, port) = listen(&e, sh, ShareProtocol::SoapyRemote);
+    assert_eq!(radio_value(&e, radio, "amp"), Some(Value::Bool(false)));
+
+    let (mut a, mut v, ring) = hackrf_client(&net, port);
+    client_amp(&mut a, &mut v, true);
+    assert!(
+        amp_is(&e, radio, true),
+        "the client's amplifier did not reach the radio"
+    );
+    // The client ends without a stop.
+    drop(a);
+    drop(ring);
+    assert!(
+        amp_is(&e, radio, false),
+        "the amplifier stayed on with no client"
+    );
+
+    // One client leaves and the next one comes at once: its amplifier stays on.
+    let (mut a, mut v, _ring) = hackrf_client(&net, port);
+    client_amp(&mut a, &mut v, true);
+    assert!(amp_is(&e, radio, true));
+    a.stop();
+    drop(a);
+    let (mut b, mut v, _ring_b) = hackrf_client(&net, port);
+    client_amp(&mut b, &mut v, true);
+    assert!(amp_is(&e, radio, true));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(radio_value(&e, radio, "amp"), Some(Value::Bool(true)));
+    b.stop();
+    drop(b);
+    assert!(amp_is(&e, radio, false));
+}
+
+/// An amplifier stays as the server set it after the clients: it comes back on after a client that switched it off,
+/// and a client that did not switch it leaves it as it is.
+#[test]
+fn an_amplifier_stays_as_the_server_set_it_after_the_clients() {
+    let net = FakeTransport::new();
+    let e = engine_with(Arc::new(net.clone()), Arc::new(hackrf_bus()));
+    assert!(e.settle(Duration::from_secs(5)));
+    let kind = e.find("driver.hackrf").unwrap();
+    let radio = e.open_radio("hackrf", "", &defaults(&e, kind)).unwrap();
+    set(&e, OwnerRef::Radio(radio), "amp", Value::Bool(true));
+    let (_, sh) = share(&e, radio);
+    let (_, port) = listen(&e, sh, ShareProtocol::SoapyRemote);
+
+    let (mut a, _, _ring) = hackrf_client(&net, port);
+    assert_eq!(wait_clients(&e, sh, 1).len(), 1);
+    a.stop();
+    drop(a);
+    assert!(wait_clients(&e, sh, 0).is_empty());
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(radio_value(&e, radio, "amp"), Some(Value::Bool(true)));
+
+    let (mut a, mut v, _ring) = hackrf_client(&net, port);
+    client_amp(&mut a, &mut v, false);
+    assert!(
+        amp_is(&e, radio, false),
+        "the client's switch did not reach the radio"
+    );
+    a.stop();
+    drop(a);
+    assert!(
+        amp_is(&e, radio, true),
+        "the amplifier did not come back on"
+    );
+
+    // The server switches it off: a client that comes and goes does not switch it on.
+    assert!(wait_clients(&e, sh, 0).is_empty());
+    set(&e, OwnerRef::Radio(radio), "amp", Value::Bool(false));
+    let (mut a, _, _ring) = hackrf_client(&net, port);
+    assert_eq!(wait_clients(&e, sh, 1).len(), 1);
+    a.stop();
+    drop(a);
+    assert!(wait_clients(&e, sh, 0).is_empty());
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(radio_value(&e, radio, "amp"), Some(Value::Bool(false)));
+}
+
+/// A share that closes while a client has the amplifier on switches it off.
+#[test]
+fn a_share_that_closes_puts_the_amplifier_back() {
+    let net = FakeTransport::new();
+    let e = engine_with(Arc::new(net.clone()), Arc::new(hackrf_bus()));
+    assert!(e.settle(Duration::from_secs(5)));
+    let kind = e.find("driver.hackrf").unwrap();
+    let radio = e.open_radio("hackrf", "", &defaults(&e, kind)).unwrap();
+    let (id, sh) = share(&e, radio);
+    let (_, port) = listen(&e, sh, ShareProtocol::SoapyRemote);
+    let (mut a, mut v, _ring) = hackrf_client(&net, port);
+    client_amp(&mut a, &mut v, true);
+    assert!(amp_is(&e, radio, true));
+    e.close_share(id).unwrap();
+    assert!(
+        amp_is(&e, radio, false),
+        "the amplifier stayed on after the share"
+    );
+}
+
+/// The engine says why a radio refused a setting: a client of a share in Follow that asks for a frequency outside the
+/// capture reads the numbers of the server, the second time as the first.
+#[test]
+fn a_refused_frequency_of_a_held_radio_says_the_reason_of_the_server() {
+    let net = FakeTransport::new();
+    let e = engine_with(Arc::new(net.clone()), no_usb());
+    let radio = tone_radio(&e, RATE);
+    let (_, sh) = share(&e, radio);
+    set(
+        &e,
+        sh,
+        "control",
+        Value::Choice(ShareControl::Follow.index()),
+    );
+    let (_, port) = listen(&e, sh, ShareProtocol::SoapyRemote);
+    let kind = e.find("driver.soapyremote").unwrap();
+    let mut v = defaults(&e, kind);
+    for (key, value) in [
+        ("serverlog", Value::Bool(false)),
+        ("centre_hz", Value::Hz(100.3e6)),
+        ("rate", Value::Hz(250e3)),
+    ] {
+        v.set(v.schema().id(key).unwrap(), &value).unwrap();
+    }
+    let far = e
+        .open_radio("soapyremote", &format!("127.0.0.1:{port}"), &v)
+        .unwrap();
+    for _ in 0..2 {
+        let said = e
+            .set_text(OwnerRef::Radio(far), "centre_hz", "106500000")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            said.contains("does not let clients tune; 106.5 MHz is outside it"),
+            "{said}"
+        );
+    }
+}

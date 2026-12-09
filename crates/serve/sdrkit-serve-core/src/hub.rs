@@ -286,6 +286,27 @@ impl Hub {
         listen::start(&self.inner, transport, listen, protocol, control)
     }
 
+    /// Stops every listener and keeps the sockets open, so that a connection that arrives waits and is not refused. The
+    /// clients stay. Each listener goes on in this hub or in another with [`Hub::resume`].
+    pub fn park(&self) -> Vec<crate::Parked> {
+        listen::park(&self.inner)
+    }
+
+    /// Starts the parked listener `parked` for this hub, for the addresses in `allow`.
+    ///
+    /// # Errors
+    ///
+    /// [`ServeError::Thread`] if the thread cannot start.
+    pub fn resume(
+        &self,
+        parked: crate::Parked,
+        allow: Vec<crate::Cidr>,
+        protocol: Arc<dyn Protocol>,
+        control: Arc<dyn Control>,
+    ) -> Result<ListenerInfo, ServeError> {
+        listen::resume(&self.inner, parked, allow, protocol, control)
+    }
+
     /// Stops the listener `id` and joins its thread. Its clients stay. False if there is no such listener.
     pub fn unlisten(&self, id: u64) -> bool {
         listen::stop(&self.inner, id)
