@@ -1839,3 +1839,44 @@ fn a_refused_frequency_of_a_held_radio_says_the_reason_of_the_server() {
         );
     }
 }
+
+/// A radio that opens on a frequency outside what a share in Follow holds is not refused, and its log says why
+/// nothing is heard there.
+#[test]
+fn a_first_frequency_outside_a_held_radio_is_noted() {
+    let net = FakeTransport::new();
+    let e = engine_with(Arc::new(net.clone()), no_usb());
+    let radio = tone_radio(&e, RATE);
+    let (_, sh) = share(&e, radio);
+    set(
+        &e,
+        sh,
+        "control",
+        Value::Choice(ShareControl::Follow.index()),
+    );
+    let (_, port) = listen(&e, sh, ShareProtocol::SoapyRemote);
+    let kind = e.find("driver.soapyremote").unwrap();
+    let mut v = defaults(&e, kind);
+    for (key, value) in [
+        ("serverlog", Value::Bool(false)),
+        ("centre_hz", Value::Hz(106.5e6)),
+        ("rate", Value::Hz(250e3)),
+    ] {
+        v.set(v.schema().id(key).unwrap(), &value).unwrap();
+    }
+    let far = e
+        .open_radio("soapyremote", &format!("127.0.0.1:{port}"), &v)
+        .unwrap();
+    let mut log = Vec::new();
+    let said = wait_for(5.0, || {
+        log = e
+            .owner(OwnerRef::Radio(far), |o| {
+                o.results().log_lines().iter().cloned().collect::<Vec<_>>()
+            })
+            .unwrap();
+        log.iter()
+            .any(|l| l.contains("does not let clients tune; 106.5 MHz is outside it"))
+            .then_some(())
+    });
+    assert!(said.is_some(), "{log:?}");
+}

@@ -367,6 +367,8 @@ struct Seen {
     last_fields: Option<Record>,
     field_texts: Vec<String>,
     last_log: Option<String>,
+    /// The newest line of the log of the radio that was printed.
+    radio_log: Option<String>,
     /// The note of the session about the gain of the radio that was printed last.
     gain_note: Option<String>,
     status: String,
@@ -511,6 +513,37 @@ fn changes(o: &dyn Owner, seen: &mut Seen, json: bool, verbose: bool, now: f64) 
     c
 }
 
+/// Prints the lines that the log of radio `r` got since `last`: what the driver says about the radio, such as a
+/// frequency that a server does not give. `last` becomes the newest line.
+fn print_radio_log(
+    engine: &Engine,
+    r: sdrkit_host_engine::RadioId,
+    last: &mut Option<String>,
+    out: &mut Out,
+) -> Result<(), CliError> {
+    let new: Vec<String> = engine
+        .owner(OwnerRef::Radio(r), |o| {
+            let log = o.results().log_lines();
+            let from = last
+                .as_ref()
+                .and_then(|l| log.iter().rposition(|x| x == l))
+                .map_or(0, |p| p + 1);
+            log.iter().skip(from).cloned().collect()
+        })
+        .unwrap_or_default();
+    for l in &new {
+        if out.json {
+            out.json(&json!({ "log": l }))?;
+        } else {
+            out.line(&format!("| {l}"))?;
+        }
+    }
+    if let Some(l) = new.last() {
+        *last = Some(l.clone());
+    }
+    Ok(())
+}
+
 /// The rate of the samples of radio `r`, 0 if it has none.
 fn radio_rate(engine: &Engine, r: sdrkit_host_engine::RadioId) -> f64 {
     engine
@@ -653,6 +686,9 @@ pub fn watch(
         }
         for v in &c.json {
             out.json(v)?;
+        }
+        if let Some(r) = live.radio {
+            print_radio_log(engine, r, &mut seen.radio_log, out)?;
         }
         reflect::print_events(engine, session, "session", out)?;
         if let Some(s) = saver.as_mut() {

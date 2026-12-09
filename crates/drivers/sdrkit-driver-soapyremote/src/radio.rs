@@ -994,13 +994,18 @@ impl SoapyRadio {
                     .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire)
                     .unwrap_or_else(|was| was);
                 let named = first != 0 && first != now;
-                if named && (centre - back).abs() > USABLE * self.rate / 2.0 {
-                    self.sent.freq = None;
-                    return Err(DriverError::driver(SoapyError::HeldElsewhere {
+                if (centre - back).abs() > USABLE * self.rate / 2.0 {
+                    let outside = SoapyError::HeldElsewhere {
                         centre_hz: back.round() as u64,
                         rate_hz: self.rate.round() as u64,
                         wanted_hz: centre.round() as u64,
-                    }));
+                    };
+                    if named {
+                        self.sent.freq = None;
+                        return Err(DriverError::driver(outside));
+                    }
+                    // The frequency of the first set-up is not refused, and the host reads why it hears nothing.
+                    notes.push(outside.to_string());
                 }
                 back
             }
