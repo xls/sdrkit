@@ -376,12 +376,17 @@ impl EngineError {
     }
     /// `error` of a setting of `owner`, with the sentence that names the setting. Where the owner itself refused the
     /// value and gave a reason (a radio, in its field [`sdrkit_driver_core::PROBLEM`]), the sentence ends with the
-    /// reason.
-    pub fn refused<O: sdrkit_core::Owner + ?Sized>(owner: &O, error: SettingError) -> Self {
+    /// reason. `before` is the change counter of the owner's results before the setting was applied: a reason that
+    /// was there already and that this refusal did not write is left out.
+    pub fn refused<O: sdrkit_core::Owner + ?Sized>(
+        owner: &O,
+        error: SettingError,
+        before: u64,
+    ) -> Self {
         let text = sdrkit_core::owner::setting_error_text(owner.schema(), "setting", &error);
+        let results = owner.results();
         let why = match error {
-            SettingError::NotPermitted { .. } => owner
-                .results()
+            SettingError::NotPermitted { .. } if results.change_counter() != before => results
                 .fields()
                 .get(&sdrkit_driver_core::PROBLEM)
                 .filter(|why| !why.is_empty()),
@@ -396,7 +401,9 @@ impl EngineError {
         id: sdrkit_core::SettingId,
         value: &sdrkit_core::Value,
     ) -> Result<(), EngineError> {
-        sdrkit_core::owner::apply(owner, id, value).map_err(|e| EngineError::refused(owner, e))
+        let before = owner.results().change_counter();
+        sdrkit_core::owner::apply(owner, id, value)
+            .map_err(|e| EngineError::refused(owner, e, before))
     }
     /// The id of setting `key` of `schema`.
     pub fn id_of(

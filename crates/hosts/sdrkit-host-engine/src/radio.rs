@@ -390,9 +390,10 @@ impl RadioOwner {
     /// Sets the rate that the engine resolved for a stack. The rate stays on Automatic for the host.
     pub(crate) fn set_resolved_rate(&mut self, rate_hz: f64) -> Result<(), EngineError> {
         let id = EngineError::id_of(self.radio.schema(), sdrkit_driver_core::RATE.field.key)?;
+        let before = self.radio.results().change_counter();
         let r = self.radio.apply(id, &Value::Hz(rate_hz));
         self.sync();
-        r.map_err(|e| EngineError::refused(&self.radio, e))
+        r.map_err(|e| EngineError::refused(&self.radio, e, before))
     }
 
     /// What the radio can do.
@@ -458,9 +459,10 @@ impl RadioOwner {
             }
         };
         let id = EngineError::id_of(self.radio.schema(), key)?;
+        let before = self.radio.results().change_counter();
         let checked = self.radio.schema().check(id, &value);
         let r = checked.and_then(|()| self.apply_radio(id, &value));
-        r.map_err(|e| EngineError::refused(&self.radio, e))
+        r.map_err(|e| EngineError::refused(&self.radio, e, before))
     }
 
     fn sync(&self) {
