@@ -88,6 +88,8 @@ pub struct ShareView {
 /// The lowest rate that a client gets from a share. Below the lowest rate of the radio, the share brings the capture
 /// down to the client's rate in the client's writer thread.
 pub const OWN_RATE_FLOOR_HZ: f64 = 48e3;
+/// The highest rate that a share offers for a radio that does not tell its rates.
+const UNKNOWN_RATE_TOP_HZ: f64 = 100e6;
 
 sdrkit_core::choice_enum! {
     /// Who sets the frequency, the rate and the gain of a shared radio.
@@ -673,7 +675,12 @@ impl Limits {
             min_hz: caps.min_freq_hz,
             max_hz: caps.max_freq_hz,
             min_rate_hz: caps.rates.min_hz,
-            max_rate_hz: caps.rates.max_hz,
+            // A radio that does not tell its rates is asked: it takes the rate or it does not.
+            max_rate_hz: if caps.rates.max_hz > 0.0 {
+                caps.rates.max_hz
+            } else {
+                UNKNOWN_RATE_TOP_HZ
+            },
             gain_db: caps.gain_db.map(|(lo, hi, _)| (lo, hi)),
             bandwidth: caps.bandwidth_hz.is_some(),
             agc: caps.has_agc,
@@ -812,7 +819,7 @@ impl ShareState {
         // cannot take is refused.
         let held = match *request {
             Request::Rate { .. } => self.rate_fixed.load(Ordering::Relaxed),
-            Request::Gain { .. } => !gain,
+            Request::Gain { .. } => !gain || l.gain_db.is_none(),
             Request::Agc { .. } => !gain || !l.agc,
             _ => false,
         };
@@ -890,6 +897,9 @@ impl ShareState {
             Request::Gain { .. } if l.gain_db.is_some() => Answer::Adjusted(Request::Gain {
                 db: bits(&self.gain_bits),
             }),
+            // A radio without a gain (a test signal) has 0 dB in force: a client that sets its gain when it connects
+            // stays connected.
+            Request::Gain { .. } => Answer::Adjusted(Request::Gain { db: 0.0 }),
             Request::Agc { .. } => Answer::Adjusted(Request::Agc {
                 on: l.agc && self.agc.load(Ordering::Relaxed),
             }),
@@ -2067,7 +2077,11 @@ fn soapy_device(driver: &str, name: &str, caps: &Capabilities, stages: &[Stage])
         }
     };
     let rates = |r: &sdrkit_driver_core::RateLimits| {
-        if r.ranges.is_empty() {
+        if r.ranges.is_empty() && r.max_hz <= 0.0 {
+            // The radio does not tell its rates (a test signal takes every rate): a client may ask, and reads back
+            // the rate that it got.
+            vec![range(OWN_RATE_FLOOR_HZ, UNKNOWN_RATE_TOP_HZ)]
+        } else if r.ranges.is_empty() {
             vec![range(r.min_hz, r.max_hz)]
         } else {
             r.ranges.iter().map(|(lo, hi)| range(*lo, *hi)).collect()

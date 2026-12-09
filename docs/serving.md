@@ -198,11 +198,12 @@ sdrkit serve usb:rtl: --stack fm --freq 104.9 --rtl-tcp 1234 --soapy 55132
 # Let one client steer a HackRF, for this computer only (remote is the default without --stack):
 sdrkit serve usb:hackrf: --soapy 127.0.0.1:55132
 
-# The test signal of the FM stack as an rtl_tcp server, to try a client without a radio:
-sdrkit serve synth:fm --rate 1.024M --rtl-tcp 127.0.0.1:1234
+# The test signal of the FM stack as a SoapyRemote server, to try a client without a radio. The clients follow:
+# the signal stays at the frequency and the rate of the server, and a SoapyRemote client reads both from it.
+sdrkit serve synth:fm --soapy 127.0.0.1:55132
 ```
 
-`sdrkit serve` prints where it listens, each client that comes and goes, and a status line. Ctrl-C stops it. Without `--control`, it takes `remote` when no `--stack` is given, since nobody on this computer steers the radio then, and `follow` with `--stack`. On another computer, open the radio with `sdrkit run fm --source rtl_tcp:<host>:1234 --freq 104.9`.
+`sdrkit serve` prints where it listens, each client that comes and goes, and a status line. Ctrl-C stops it. Without `--control`, it takes `remote` when no `--stack` is given, since nobody on this computer steers the radio then, and `follow` with `--stack` and for a test signal (`synth:`). On another computer, open the radio with `sdrkit run fm --source rtl_tcp:<host>:1234 --freq 104.9`.
 
 ### From a program
 

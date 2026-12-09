@@ -1880,3 +1880,33 @@ fn a_first_frequency_outside_a_held_radio_is_noted() {
     });
     assert!(said.is_some(), "{log:?}");
 }
+
+/// A share of a radio without a gain and without a list of rates (a test signal) keeps a client that sets its gain
+/// and its rate when it connects, in Follow and in Remote.
+#[test]
+fn a_client_of_a_served_test_signal_sets_its_gain_and_its_rate() {
+    for control in [ShareControl::Follow, ShareControl::Remote] {
+        let net = FakeTransport::new();
+        let e = engine_with(Arc::new(net.clone()), no_usb());
+        let radio = tone_radio(&e, RATE);
+        let (_, sh) = share(&e, radio);
+        set(&e, sh, "control", Value::Choice(control.index()));
+        let (_, port) = listen(&e, sh, ShareProtocol::SoapyRemote);
+        let mut src = soapy_client(&net, port, 100e6, RATE, false).unwrap();
+        let (w, _r) = sdrkit_driver_core::ring(1 << 20, src.sample_type());
+        src.start(w).unwrap();
+        let mut v = Values::defaults(src_schema());
+        for (key, value) in [
+            ("serverlog", Value::Bool(false)),
+            ("centre_hz", Value::Hz(100e6)),
+            ("rate", Value::Hz(RATE / 2.0)),
+            ("agc", Value::Bool(false)),
+            ("gain", Value::F64(10.0)),
+        ] {
+            v.set(v.schema().id(key).unwrap(), &value).unwrap();
+        }
+        let took = src.apply(&v);
+        assert!(took.is_ok(), "{control:?}: {:?}", took.err());
+        src.stop();
+    }
+}

@@ -243,9 +243,11 @@ pub fn serve(
     stop: &dyn Fn() -> bool,
 ) -> Result<(), CliError> {
     // Without a stack nobody here steers the radio: the first client does. A stack steers it, and the clients follow.
+    // A test signal stays where it is made: a client that moved its centre would not find the signal.
+    let test_signal = s.source == "synth" || s.source.starts_with("synth:");
     let control: ShareControl = match s.control.as_deref() {
         Some(c) => choice(c, "--control")?,
-        None if s.stack.is_some() => ShareControl::Follow,
+        None if s.stack.is_some() || test_signal => ShareControl::Follow,
         None => ShareControl::Remote,
     };
     let format: Option<ShareFormat> = s
