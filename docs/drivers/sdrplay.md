@@ -1,7 +1,7 @@
 <!-- generated: begin. The docs test writes the part down to the end line. Write your text below the end line. -->
 # SDRplay RSPduo (USB)
 
-An SDRplay RSPduo on a USB port of this computer. It needs the firmware file of its maker.
+An SDRplay RSPduo on a USB port of this computer. sdrkit loads the firmware of its maker when the radio opens.
 
 Driver key: `sdrplay`.
 
@@ -46,7 +46,7 @@ Only this driver has these.
 | `dab_notch` | DAB notch | yes or no | false |  | Cuts strong DAB band III signals that overload the tuner. Leave off to receive DAB. |
 | `am_notch` | AM notch | yes or no | false |  | Cuts strong MW broadcast signals on tuner A, for use with the Hi-Z port. Tuner B refuses it. |
 | `clock_out` | Clock output | yes or no | false |  | The clock of the device on its output connector, to lock another device. Only with tuner A. |
-| `firmware` | Firmware file | text | empty |  | A file in the storage of the host with the firmware of the RSPduo (6115 bytes). A device without firmware gets it when it opens. Empty takes the image that the host gave the driver. |
+| `firmware` | Firmware file | text | empty |  | A file in the storage of the host with the firmware of the RSPduo (6115 bytes), used in place of the firmware that the program has. A device without firmware gets it when it opens. Empty takes the firmware of the program. |
 
 The radio can add settings when it opens, such as the gain of each stage. `show radio` lists them on the console of `run`.
 

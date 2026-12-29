@@ -6,6 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 description = "USB driver for the SDRplay RSPduo: receive of 16-bit I/Q at 2 to 10 MS/s"
 
+[features]
+default = ["bundled-firmware"]
+# The firmware of the RSPduo is part of the build (firmware/NOTICE.md). It is a file of SDRplay Limited, not MIT.
+bundled-firmware = []
+
 [dependencies]
 sdrkit-core = { path = "../../framework/sdrkit-core" }
 sdrkit-driver-core = { path = "../sdrkit-driver-core" }

@@ -110,7 +110,7 @@ const FACTS: &[Facts] = &[
     },
     Facts {
         key: "sdrplay",
-        connects: "An SDRplay RSPduo on a USB port of this computer. It needs the firmware file of its maker.",
+        connects: "An SDRplay RSPduo on a USB port of this computer. sdrkit loads the firmware of its maker when the radio opens.",
         example: "usb:sdrplay:",
     },
 ];

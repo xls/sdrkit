@@ -55,7 +55,7 @@ pub fn all(
     )));
     // The firmware of the radio is a file that the user names in the setting `firmware`.
     v.push(Box::new(
-        sdrkit_driver_sdrplay::SdrplayDriver::new(usb, None).with_storage(storage),
+        sdrkit_driver_sdrplay::SdrplayDriver::new(usb, sdrkit_driver_sdrplay::bundled_firmware()).with_storage(storage),
     ));
     v
 }

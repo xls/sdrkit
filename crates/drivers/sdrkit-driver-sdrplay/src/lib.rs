@@ -5,8 +5,9 @@
 //! `sdrplay:#<n>` (the n-th RSPduo of the bus listing, from 0), `sdrplay:@<bus>-<port path>`. The scheme `usb:sdrplay:`
 //! is taken too.
 //!
-//! A device without firmware gets its firmware when it opens. The image is not part of this crate: the host gives it
-//! to [`SdrplayDriver::new`], or the setting [`FIRMWARE`] names a file in the storage of the host.
+//! A device without firmware gets its firmware when it opens. The host gives the image to [`SdrplayDriver::new`], or
+//! the setting [`FIRMWARE`] names a file in the storage of the host. [`bundled_firmware`] is the image of the maker
+//! that the feature `bundled-firmware` builds in; it is not under the licence of this crate (`firmware/NOTICE.md`).
 
 #![warn(missing_docs)]
 
@@ -148,8 +149,9 @@ pub const CLOCK_OUT: Setting<field::Bool> = form::CLOCK_OUT
 pub const FIRMWARE: Setting<field::Text> = Setting::new("firmware", "Firmware file", "", "")
     .section(form::OTHER_SECTION)
     .help(
-        "A file in the storage of the host with the firmware of the RSPduo (6115 bytes). A device without firmware \
-         gets it when it opens. Empty takes the image that the host gave the driver.",
+        "A file in the storage of the host with the firmware of the RSPduo (6115 bytes), used in place of the firmware \
+         that the program has. A device without firmware gets it when it opens. Empty takes the firmware of the \
+         program.",
     );
 
 sdrkit_core::settings! {
@@ -288,9 +290,23 @@ impl SdrplayDriver {
         self
     }
 
-    /// A driver for the USB bus of this system, without a firmware image.
+    /// A driver for the USB bus of this system, with the firmware image that the build has.
     pub fn platform() -> Self {
-        Self::new(sdrkit_driver_usb::platform_bus(), None)
+        Self::new(sdrkit_driver_usb::platform_bus(), bundled_firmware())
+    }
+}
+
+/// The firmware of the RSPduo that the feature `bundled-firmware` builds in, or `None` without the feature. It is a
+/// file of SDRplay Limited, distributed with its permission and not under the licence of this crate. A build for an
+/// iPhone or iPad, which has no USB radio, never has it.
+pub fn bundled_firmware() -> Option<Arc<[u8]>> {
+    #[cfg(all(feature = "bundled-firmware", not(target_os = "ios")))]
+    {
+        Some(Arc::from(&include_bytes!("../firmware/rspduo.bin")[..]))
+    }
+    #[cfg(not(all(feature = "bundled-firmware", not(target_os = "ios"))))]
+    {
+        None
     }
 }
 

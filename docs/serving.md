@@ -24,15 +24,11 @@ The addresses `rtlusb:<selector>` and `hackrf:<selector>` name the same radios b
 ### The firmware of an SDRplay RSPduo
 
 An RSPduo that was just plugged in has no firmware. sdrkit sends it when the radio is opened, never when it is listed.
-The firmware is a file of the maker of the radio and is not part of sdrkit. Put the file in the storage folder and name
-it in the setting `firmware` of the radio:
+The firmware is a file of SDRplay Limited that sdrkit carries with its permission; it is not under the MIT licence
+(`crates/drivers/sdrkit-driver-sdrplay/firmware/NOTICE.md`). A radio that has its firmware already gets nothing.
 
-```sh
-sdrkit run fm --source usb:sdrplay: --freq 104.9 --set radio.firmware=rspduo-firmware.bin
-```
-
-sdrkit checks the size and the SHA-256 of the file before it sends it, and refuses another file. The message of a
-refusal names both. A radio that has its firmware already needs no file.
+The setting `firmware` of the radio names another file in the storage folder, for a build without the file. sdrkit
+checks the size and the SHA-256 of every file before it sends it, and refuses a file that is not the firmware.
 
 ### The table of devices
 

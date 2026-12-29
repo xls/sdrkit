@@ -263,3 +263,10 @@ fn the_family_claims_both_states_and_pins_the_serial_or_the_position() {
     assert_eq!(FAMILY.driver, "sdrplay");
     bus.check().unwrap();
 }
+
+#[cfg(feature = "bundled-firmware")]
+#[test]
+fn the_firmware_of_the_build_is_the_firmware_of_the_rspduo() {
+    let image = sdrkit_driver_sdrplay::bundled_firmware().unwrap();
+    assert!(sdrkit_driver_sdrplay::firmware::Firmware::check(image).is_ok());
+}

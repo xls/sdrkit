@@ -457,5 +457,8 @@ the repository: see [docs/testing.md](docs/testing.md).
 
 [MIT](LICENSE). Copyright © 2026 Thomas Rizos.
 
+One file is not under this licence: the firmware of the SDRplay RSPduo, a file of SDRplay Limited that sdrkit carries
+with its permission ([THIRD_PARTY.md](THIRD_PARTY.md)).
+
 Decode only signals that are openly broadcast. Decode encrypted services only with keys that you are entitled to use.
 Transmit only where your licence and the rules of your country allow it.

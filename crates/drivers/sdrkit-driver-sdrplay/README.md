@@ -22,11 +22,15 @@ wire protocol and of its behaviour.
 
 ## Firmware
 
-The firmware image is not part of this crate. A device without firmware (device version 0x0200) gets it when it
-opens, not when it is listed. The image comes from the host:
+A device without firmware (device version 0x0200) gets it when it opens, not when it is listed. The image is, in this
+order:
 
-- `SdrplayDriver::new(bus, Some(image))`, or
-- the setting `firmware`, the name of a file in the storage that `SdrplayDriver::with_storage` gives.
+- the file that the setting `firmware` names, in the storage that `SdrplayDriver::with_storage` gives;
+- the image of `SdrplayDriver::new(bus, Some(image))`. `bundled_firmware()` is the image in `firmware/rspduo.bin`,
+  built in by the feature `bundled-firmware` (on by default).
+
+`firmware/rspduo.bin` is a file of SDRplay Limited, distributed with its permission. It is not under the MIT licence
+(`firmware/NOTICE.md`).
 
 The file must have 6115 bytes and the SHA-256
 `f2a9451acd81fd8f09c5a0e506335d5d1ec9ab2c4ed53dd98de5cfff2a249387`; any other file is refused before a request is

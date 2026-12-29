@@ -150,3 +150,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Firmware of the SDRplay RSPduo (crates/drivers/sdrkit-driver-sdrplay/firmware/rspduo.bin, feature `bundled-firmware`)
+
+The file is the property of SDRplay Limited and is not under the MIT licence of sdrkit. SDRplay Limited permits its
+distribution in this repository and in programs built from it, to load it into an RSPduo. The file is not changed. The
+notice is `crates/drivers/sdrkit-driver-sdrplay/firmware/NOTICE.md`.
