@@ -9,6 +9,7 @@ pub mod irat;
 pub mod msg;
 pub mod phy;
 pub mod search;
+pub mod signs;
 
 use crate::bands::{apply_mfbi, band_choice, earfcn_to_mhz, lte_band, nearest_earfcn, BandChoice};
 use crate::decoder::{
@@ -18,9 +19,9 @@ use crate::decoder::{
 };
 use crate::typed::{
     CellBandRow, CellCarrierRow, CellDetailRow, CellFields, CellInterCarrierRow, CellNeighbourRow, CellOperatorRow,
-    CellOtherCarrierRow,
-    CellPlmnRow, CellRow, CellSibRow, CellSiteRow, CELL_BANDS, CELL_CARRIERS, CELL_CELLS, CELL_DETAILS,
-    CELL_INTER_CARRIERS, CELL_LTE_CELL, CELL_OTHER_CARRIERS, CELL_NEIGHBOURS, CELL_OPERATORS, CELL_PLMNS, CELL_SIBS, CELL_SITES,
+    CellOtherCarrierRow, CellPlmnRow, CellRow, CellSibRow, CellSignEvent, CellSiteRow, CELL_BANDS, CELL_CARRIERS,
+    CELL_CELLS, CELL_DETAILS, CELL_INTER_CARRIERS, CELL_LTE_CELL, CELL_LTE_SIGN, CELL_OTHER_CARRIERS, CELL_NEIGHBOURS,
+    CELL_OPERATORS, CELL_PLMNS, CELL_SIBS, CELL_SITES,
 };
 use msg::{Bcch, SibEntry};
 use sdrkit_core::interface::{EventKind, Hertz, Seconds, Time};
@@ -140,6 +141,18 @@ pub struct Sib1Out {
     /// Primary MNC.
     #[serde(skip)]
     pub mnc: u16,
+}
+
+/// The identity of an LTE cell as SIB1 reads it: the primary network, the tracking area and the cell identity. A later
+/// SIB1 that reads another identity is a sign ([`signs::CellSigns::IDENTITY_CHANGED`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityOut {
+    /// The primary network (PLMN).
+    pub plmn: String,
+    /// The tracking area code.
+    pub tac: u16,
+    /// The cell identity: eNB and sector.
+    pub cell_id: u32,
 }
 
 /// The time alignment timer: milliseconds, or `None` for "infinity" (TS 36.331 TimeAlignmentTimer).
@@ -432,6 +445,18 @@ pub struct LteCell {
     /// SIB1 schedules SIB12 (CMAS public warning).
     #[serde(default)]
     pub cmas_scheduled: bool,
+    /// The identity that SIB1 read first in the present run of hearing the cell, the baseline of
+    /// [`signs::CellSigns::IDENTITY_CHANGED`]. Not saved, and taken again after [`signs::BASELINE_S`] without an SIB1:
+    /// a receiver that moved hears another cell with the same physical identity on the frequency.
+    #[serde(skip)]
+    pub identity_first: Option<IdentityOut>,
+    /// When SIB1 of the cell was last read, in the seconds of the stream.
+    #[serde(skip)]
+    pub identity_at: f64,
+    /// The signs of a cell-site simulator the broadcast of the cell showed at the last capture, so a change of them is
+    /// reported once. Not saved: a restored cell reports its signs again when it is next heard.
+    #[serde(skip)]
+    pub signs: signs::CellSigns,
 }
 
 /// The list filters.
@@ -731,6 +756,7 @@ impl LteCell {
             s_non_intra_search_db: s3.and_then(|s| s.s_non_intra_search_db).map(f64::from),
             thresh_serving_low_db: s3.map(|s| f64::from(s.thresh_serving_low_db)),
             t_reselection: s3.map(|s| Seconds(f64::from(s.t_reselection_s))),
+            signs: self.signs,
         }
     }
 
@@ -1209,6 +1235,7 @@ impl LteSearch {
             c.si_msgs += 1;
             apply_bcch(c, &key, msg, time, nominal, &self.order.bands, log);
         }
+        update_signs(c, &key, time, log);
     }
 
     /// The values of the band list setting `s`, or a refusal with the position of the bad character.
@@ -1232,6 +1259,8 @@ impl SearchStack for LteSearch {
     const RECENT_S: f64 = 10.0;
     const CELLS: &'static TableDef = CELL_CELLS.def();
     const EVENT: &'static EventKind<crate::typed::FoundCellEvent<'static>> = &CELL_LTE_CELL;
+    const SIGN_KIND: &'static str = "cell.lte_sign";
+    const SIGN: Option<&'static EventKind<CellSignEvent<'static>>> = Some(&CELL_LTE_SIGN);
 
     fn tables(&self) -> LteTables {
         LteTables::default()
@@ -1415,16 +1444,18 @@ impl SearchStack for LteSearch {
             .collect();
         ops.sort();
         ops.dedup();
+        // The listed cells, after the filters.
+        let listed = self
+            .filter
+            .apply_tagged(t.cells.iter().map(|r| (*r.key, r.record)));
+        let flagged = listed.iter().filter(|(_, c)| !c.signs.is_empty()).count();
         p.put(&CellFields {
             cell_count: n as i64,
             identified: ident as i64,
             operators: ops.len() as i64,
             banner: BANNER_TEXT,
+            flagged: flagged as i64,
         });
-        // The listed cells, after the filters.
-        let listed = self
-            .filter
-            .apply_tagged(t.cells.iter().map(|r| (*r.key, r.record)));
         let keys: HashSet<LteKey> = listed.iter().map(|(k, _)| *k).collect();
         shaped::rows_where(&t.cells, &CELL_CELLS, now, p, |r| keys.contains(r.key));
         write_listed(&listed, p);
@@ -1523,14 +1554,14 @@ fn write_listed(listed: &[(LteKey, &LteCell)], p: &mut Published) {
 }
 
 /// Applies one BCCH message to `c`, the cell with key `key` (TS 36.331 6.2.2).
-fn apply_bcch(
+fn apply_bcch<M>(
     c: &mut LteCell,
     key: &LteKey,
     msg: Bcch,
     t: f64,
     nominal: f64,
     order: &[u16],
-    log: &mut Log<LteSearch>,
+    log: &mut Log<M>,
 ) {
     let see = |c: &mut LteCell, s: u16| {
         if let Err(at) = c.sibs_seen.binary_search(&s) {
@@ -1562,6 +1593,16 @@ fn apply_bcch(
                 .first()
                 .and_then(|p| Plmn::parse(p).and_then(mcc::operator))
                 .map(String::from);
+            // The first identity SIB1 reads is the baseline that a later change is a sign against. A cell that was
+            // quiet for a time, or a stream that started again, takes a new baseline.
+            if signs::baseline_due(c, t) {
+                c.identity_first = Some(IdentityOut {
+                    plmn: plmns.first().cloned().unwrap_or_default(),
+                    tac: s.tac,
+                    cell_id: s.cell_id,
+                });
+            }
+            c.identity_at = t;
             let enb = s.cell_id >> 8;
             let sector = s.cell_id & 255;
             let changed = c
@@ -1698,6 +1739,21 @@ fn apply_bcch(
     }
 }
 
+/// Reports a change of the signs of a cell-site simulator in `c`: a change is reported once, and an empty set clears the
+/// signs with the text for people.
+fn update_signs<M>(c: &mut LteCell, key: &LteKey, time: f64, log: &mut Log<M>) {
+    let flags = signs::mask(c);
+    if flags != c.signs {
+        c.signs = flags;
+        let text = if flags.is_empty() {
+            "no signs of a cell-site simulator".to_owned()
+        } else {
+            signs::text(&signs::signs(c))
+        };
+        log.sign(time, key.to_string(), flags, text);
+    }
+}
+
 /// The settings of the `cell` stack: the search settings and the test signal settings.
 pub fn schema() -> Arc<Schema> {
     static SCHEMA: OnceLock<Arc<Schema>> = OnceLock::new();
@@ -1734,6 +1790,192 @@ pub fn make_generator(cfg: &GenConfig) -> Result<Box<dyn Generator>, ConfigError
 mod tests {
     use super::*;
     use crate::decoder::parse_band_list;
+    use crate::decoder::{CellEvent, SearchDecoder, SignEvent};
+    use crate::typed::FoundCellEvent;
+    use sdrkit_core::publish::keys::Urgency;
+    use sdrkit_core::{Complex32, HostRequest, SettingSet};
+    use sdrkit_graph::{Decoder, Format, Item, Kind, Outbox};
+    use std::collections::VecDeque;
+
+    /// A stack that merges the queued BCCH messages of each capture into one cell, to test the sign path without a signal.
+    struct Probe {
+        queue: VecDeque<Vec<Bcch>>,
+    }
+
+    impl SearchStack for Probe {
+        type Found = Vec<Bcch>;
+        type Tables = LteTables;
+        type Setting = LteSetting;
+        const NAME: &'static str = "cell.sign_probe";
+        const PREFIX: &'static str = "cell: ";
+        const ID: &'static str = "cell";
+        const EVENT_KIND: &'static str = "cell.lte_cell";
+        const RECENT_S: f64 = 10.0;
+        const CELLS: &'static TableDef = CELL_CELLS.def();
+        const EVENT: &'static EventKind<FoundCellEvent<'static>> = &CELL_LTE_CELL;
+        const SIGN_KIND: &'static str = "cell.lte_sign";
+        const SIGN: Option<&'static EventKind<CellSignEvent<'static>>> = Some(&CELL_LTE_SIGN);
+        fn tables(&self) -> LteTables {
+            LteTables::default()
+        }
+        fn apply(&mut self, _s: LteSetting, id: SettingId, _v: &Value) -> Result<(), SettingError> {
+            Err(SettingError::NoSuchId { id })
+        }
+        fn values(&self) -> Values {
+            Values::defaults(&<LteSetting as SettingSet>::schema())
+        }
+        fn capture_s(&self) -> f64 {
+            0.001
+        }
+        fn search(&mut self, _cap: &Capture) -> Vec<Bcch> {
+            self.queue.pop_front().unwrap_or_default()
+        }
+        fn merge(&mut self, t: &mut LteTables, cap: &Capture, found: Vec<Bcch>, log: &mut Log<Self>) {
+            let key = LteKey { pci: 455, raster: 9400 };
+            let Ok(up) = t.cells.upsert(&key, log.stamp(cap.end_time), || LteCell {
+                pci: 455,
+                frequency_hz: 940e6,
+                ..Default::default()
+            }) else {
+                return;
+            };
+            let c = up.row;
+            for msg in found {
+                apply_bcch(c, &key, msg, cap.end_time, 940e6, &[], log);
+            }
+            update_signs(c, &key, cap.end_time, log);
+        }
+        fn publish(&self, _t: &LteTables, _now: f64, _p: &mut Published) -> Headline {
+            Headline::default()
+        }
+        fn remove(_t: &mut LteTables, _row: &str) -> bool {
+            false
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct SignSeen {
+        source: String,
+        signs: signs::CellSigns,
+        text: String,
+        urgency: Urgency,
+    }
+
+    /// Runs `captures` through the decoder with one capture per millisecond and the signs each capture emitted.
+    fn run_probe(captures: Vec<Vec<Bcch>>) -> (LteTables, Vec<Vec<SignSeen>>) {
+        let n = captures.len();
+        let mut d = SearchDecoder::new(Probe {
+            queue: captures.into(),
+        });
+        let formats = d
+            .configure(&Format::new(Kind::Iq, 1e6))
+            .expect("configure the decoder");
+        assert_eq!(formats.len(), 3);
+        let mut out = Outbox::new(&[
+            Kind::typed::<CellEvent<Probe>>(),
+            Kind::typed::<HostRequest>(),
+            Kind::typed::<SignEvent<Probe>>(),
+        ]);
+        let x = vec![Complex32::default(); 1000];
+        let mut all = Vec::with_capacity(n);
+        for i in 0..n {
+            let before = out.items::<SignEvent<Probe>>(2).len();
+            d.process(&x, (i * x.len()) as u64, &mut out);
+            let items = out.items::<SignEvent<Probe>>(2);
+            let mut seen = Vec::new();
+            for timed in &items[before..] {
+                let def = <SignEvent<Probe> as Item>::event_def().expect("a sign event kind");
+                let mut ev = def.event(timed.time, 0.0);
+                timed.value.write_fields(&mut ev.fields);
+                let got = CELL_LTE_SIGN
+                    .read::<CellSignEvent>(&ev)
+                    .expect("the fields of a sign");
+                seen.push(SignSeen {
+                    source: got.source.to_owned(),
+                    signs: got.signs,
+                    text: got.text.to_owned(),
+                    urgency: got.urgency,
+                });
+            }
+            all.push(seen);
+        }
+        (d.held().tables.clone(), all)
+    }
+
+    fn sib1_msg(plmn: (u16, u16, usize), tac: u16, cell_id: u32, scheduled: usize) -> Bcch {
+        Bcch::Sib1(Box::new(msg::Sib1 {
+            plmns: vec![(msg::Plmn::new(plmn.0, plmn.1, plmn.2), false)],
+            tac,
+            cell_id,
+            band: 8,
+            scheduling: [16u16, 32, 64, 128]
+                .iter()
+                .take(scheduled)
+                .enumerate()
+                .map(|(i, &period)| (period, vec![2 + i as u16]))
+                .collect(),
+            si_window_ms: 20,
+            value_tag: 1,
+            ..Default::default()
+        }))
+    }
+
+    /// Two SIB1 messages with different identities: the first is kept as the baseline and the second is a sign.
+    #[test]
+    fn a_later_sib1_identity_keeps_the_first_and_reports_the_change() {
+        let (tables, seen) = run_probe(vec![
+            vec![sib1_msg((262, 2, 2), 100, 200, 4)],
+            vec![sib1_msg((262, 1, 2), 101, 200, 4)],
+        ]);
+        assert!(seen[0].is_empty(), "{:?}", seen[0]);
+        assert_eq!(seen[1].len(), 1, "{:?}", seen[1]);
+        let ev = &seen[1][0];
+        assert_eq!(ev.source, "455@9400");
+        assert_eq!(ev.signs, signs::CellSigns::IDENTITY_CHANGED);
+        assert_eq!(ev.urgency, Urgency::Notice);
+        assert_eq!(
+            ev.text,
+            "identity 262-01 TAC 101 cell 200 changed from 262-02 TAC 100 cell 200"
+        );
+        let c = tables
+            .cells
+            .get(&LteKey { pci: 455, raster: 9400 })
+            .expect("the cell");
+        assert_eq!(
+            c.identity_first,
+            Some(IdentityOut {
+                plmn: "262-02".into(),
+                tac: 100,
+                cell_id: 200,
+            })
+        );
+    }
+
+    /// An incomplete SIB1 is a sign, a complete SIB1 clears it with a second event, and a repeat capture reports no third.
+    #[test]
+    fn a_complete_sib1_clears_the_incomplete_sign_and_reports_it_once() {
+        let updated = sib1_msg((262, 2, 2), 100, 200, 4);
+        let (tables, seen) = run_probe(vec![
+            vec![sib1_msg((262, 2, 2), 100, 200, 1)],
+            vec![updated.clone()],
+            vec![updated],
+        ]);
+        assert_eq!(seen[0].len(), 1, "{:?}", seen[0]);
+        assert_eq!(seen[0][0].signs, signs::CellSigns::INCOMPLETE_SIB);
+        assert_eq!(seen[0][0].urgency, Urgency::Notice);
+        assert_eq!(seen[0][0].text, "SIB1 schedules 1 system information message with no block after SIB2");
+        assert_eq!(seen[1].len(), 1, "{:?}", seen[1]);
+        assert_eq!(seen[1][0].signs, signs::CellSigns::empty());
+        assert_eq!(seen[1][0].urgency, Urgency::None);
+        assert_eq!(seen[1][0].text, "no signs of a cell-site simulator");
+        assert!(seen[2].is_empty(), "{:?}", seen[2]);
+        let c = tables
+            .cells
+            .get(&LteKey { pci: 455, raster: 9400 })
+            .expect("the cell");
+        assert_eq!(c.signs, signs::CellSigns::empty());
+        assert!(c.sib1.as_ref().is_some_and(|s| s.scheduling.len() == 4));
+    }
 
     fn cell(pci: u16, band: u16, rsrp: f64, sib: Option<(&str, &str, u32, bool)>) -> LteCell {
         LteCell {
@@ -1899,6 +2141,38 @@ mod tests {
             ..Default::default()
         }
         .keep(&b));
+    }
+
+    /// A cell with a sign is marked in its details row and counted in the flagged field; a clean cell is not.
+    #[test]
+    fn signs_are_published_in_the_details_row_and_the_flagged_count() {
+        use sdrkit_core::interface::ReadFields;
+        use sdrkit_core::publish::Published;
+        let mut t = LteTables::default();
+        for (pci, signs) in [(455u16, signs::CellSigns::SIB7_DOWNGRADE), (319, signs::CellSigns::empty())] {
+            let c = LteCell {
+                pci,
+                frequency_hz: 940e6,
+                band: 8,
+                band_confirmed: true,
+                signs,
+                ..Default::default()
+            };
+            let key = LteKey { pci, raster: 9400 };
+            t.cells.upsert(&key, sdrkit_util_objects::Stamp::at(1.0), || c).unwrap();
+        }
+        let mut p = Published::from_decl(Arc::new(crate::typed::shape(ID).results_decl()));
+        let _ = LteSearch::default().publish(&t, 0.0, &mut p);
+        let r = p.results();
+        let f = crate::typed::CellFields::read(r.fields()).unwrap();
+        assert_eq!((f.cell_count, f.flagged), (2, 1));
+        let rows: Vec<(String, signs::CellSigns)> = crate::typed::CELL_DETAILS
+            .rows::<crate::typed::CellDetailRow>(r)
+            .map(|(k, row)| (k.to_string(), row.signs))
+            .collect();
+        let at = |key: &str| rows.iter().find(|(k, _)| k == key).unwrap().1;
+        assert_eq!(at("455@9400"), signs::CellSigns::SIB7_DOWNGRADE);
+        assert!(at("319@9400").is_empty());
     }
 
     fn nr_cell(band: u16, rsrp: f64, mib: bool, barred: bool) -> crate::nr::NrCell {
