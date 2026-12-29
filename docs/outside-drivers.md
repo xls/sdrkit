@@ -18,6 +18,34 @@ that driver added, and tests on a scripted USB bus.
 The standard settings of a radio (centre, rate, gain and the others) are part of every driver. The descriptor does not
 list them again.
 
+The driver crate needs `sdrkit-core`, `sdrkit-driver-core` and, for a USB radio, `sdrkit-driver-usb`. It does not need
+the command line: the program is another package, so the driver crate does not build every stack.
+
+### Rules a driver keeps
+
+- The address that `claims` returns starts with the key of the driver, then `:` and the serial number in lower case,
+  or `@<bus>-<port path>` for a device without one. `open` takes the same text.
+- A file that the driver needs (firmware, an image for the device) comes from the storage of the host: the function
+  that makes the drivers gets the facilities, and the setting of the driver names the file in the storage. The driver
+  does not read the file system itself, so it works where a program keeps its files elsewhere.
+- A radio that transmits keeps its transmitter usable when the radio is lost and opened again. The engine opens a
+  transmitter again only after a write to it failed; a transmitter that refuses to start is not opened again in that
+  session.
+- A driver never keys a transmitter by itself. The engine opens and starts a transmitter only while its setting
+  `transmit_allowed` is on.
+
+### Tests without a radio
+
+`sdrkit-driver-usb` with the feature `fake` has a scripted USB bus, `FakeUsb`: a text lists the attached devices and
+the requests that the driver must make, in order, with the answers. A test opens the driver on that bus and checks at
+the end that the script ran to its end. `examples/driver/tests` shows it.
+
+### The page of the driver
+
+The pages under `docs/drivers` of this repository are written by a test of this repository from the descriptors of its
+own drivers. A driver in another repository writes its page by hand; `sdrkit drivers` and `sdrkit settings` of the
+program with the driver print what the page must say.
+
 ## A program with the driver
 
 The `sdrkit` program is one call. `Drivers` has a function that makes the drivers on the facilities, the network and the

@@ -7,7 +7,7 @@ use sdrkit_core::net::FakeTransport;
 use sdrkit_core::{Facilities, MemStorage, Random, Value, Values};
 use sdrkit_driver_core::SourceDriver;
 use sdrkit_driver_usb::{FakeUsb, UsbBus, UsbFamily};
-use sdrkit_example_driver::{drivers, ToyDriver, FAMILY};
+use sdrkit_example_driver::{ToyDriver, FAMILY};
 use sdrkit_host_engine::{
     split_address, DeviceRow, Engine, EngineError, Input, Outside, OwnerRef, Setup, DEVICES,
 };
@@ -183,7 +183,10 @@ fn the_command_line_lists_the_toy_radio_with_its_address() {
             lines: None,
         },
         bus(),
-        &drivers(),
+        &sdrkit_cli::Drivers {
+            make: Box::new(|_facilities, _net, usb| vec![Box::new(ToyDriver::new(Arc::clone(usb))) as _]),
+            usb_families: vec![FAMILY],
+        },
     );
     let (out, err) = (String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
     assert_eq!(code, 0, "{err}");

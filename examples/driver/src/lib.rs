@@ -1,5 +1,5 @@
 //! An example of a driver that lives outside sdrkit: the receive-only kind `toy` for a made-up USB radio that sends a
-//! tone 10 kHz above its centre. A program adds it with [`drivers`] and `sdrkit_cli::run_with`, or puts [`ToyDriver`]
+//! tone 10 kHz above its centre. A program adds it with `sdrkit_cli::main_with` (see `main.rs`), or puts [`ToyDriver`]
 //! and [`FAMILY`] in the `Outside` value that it gives to `sdrkit_host_engine::Engine::with_drivers`.
 //! Its addresses are `toy:` (the first toy radio), `toy:<serial>` and `toy:@<bus>-<port path>`; the engine also reads
 //! `usb:toy:<selector>` through [`FAMILY`].
@@ -58,16 +58,6 @@ fn claims(info: &UsbDeviceInfo, _all: &[UsbDeviceInfo]) -> Option<String> {
         Some(serial) => format!("{KEY}:{serial}"),
         None => format!("{KEY}:@{}", info.path()),
     })
-}
-
-/// The drivers of this crate for `sdrkit_cli::run_with`: the toy driver on the USB bus of the engine, and its family.
-pub fn drivers() -> sdrkit_cli::Drivers {
-    sdrkit_cli::Drivers {
-        make: Box::new(|_facilities, _net, usb| {
-            vec![Box::new(ToyDriver::new(Arc::clone(usb))) as Box<dyn SourceDriver>]
-        }),
-        usb_families: vec![FAMILY],
-    }
 }
 
 // The settings of the kind are the standard settings of every radio (centre, gain, rate, bandwidth and the others);
