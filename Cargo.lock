@@ -2057,6 +2057,7 @@ dependencies = [
  "sdrkit-driver-spyserver",
  "sdrkit-driver-tci",
  "sdrkit-driver-usb",
+ "sdrkit-driver-usrp",
 ]
 
 [[package]]
@@ -2156,6 +2157,17 @@ dependencies = [
  "futures-core",
  "nusb",
  "sdrkit-util-bits",
+ "thiserror",
+]
+
+[[package]]
+name = "sdrkit-driver-usrp"
+version = "0.5.0"
+dependencies = [
+ "sdrkit-core",
+ "sdrkit-driver-core",
+ "sdrkit-driver-usb",
+ "sdrkit-graph",
  "thiserror",
 ]
 

@@ -53,9 +53,14 @@ pub fn all(
     v.push(Box::new(sdrkit_driver_hackrf::HackrfDriver::new(
         usb.clone(),
     )));
-    // The firmware of the radio is a file that the user names in the setting `firmware`.
+    // The firmware of the build, or the file that the user names in the setting `firmware`.
     v.push(Box::new(
-        sdrkit_driver_sdrplay::SdrplayDriver::new(usb, sdrkit_driver_sdrplay::bundled_firmware()).with_storage(storage),
+        sdrkit_driver_sdrplay::SdrplayDriver::new(usb.clone(), sdrkit_driver_sdrplay::bundled_firmware())
+            .with_storage(storage.clone()),
+    ));
+    // The firmware and the FPGA image are files that the user names in the settings.
+    v.push(Box::new(
+        sdrkit_driver_usrp::UsrpDriver::new(usb).with_storage(storage),
     ));
     v
 }
@@ -82,7 +87,7 @@ fn hackrf_claims(info: &UsbDeviceInfo, _: &[UsbDeviceInfo]) -> Option<String> {
 
 /// The families of the USB radios of [`all`], in its order. A host with a driver of USB radios of its own adds the
 /// family of that driver to these.
-pub const USB_FAMILIES: [UsbFamily; 3] = [
+pub const USB_FAMILIES: [UsbFamily; 4] = [
     UsbFamily {
         family: "rtl",
         driver: sdrkit_driver_rtlusb::KEY,
@@ -98,6 +103,7 @@ pub const USB_FAMILIES: [UsbFamily; 3] = [
         claims: hackrf_claims,
     },
     sdrkit_driver_sdrplay::FAMILY,
+    sdrkit_driver_usrp::FAMILY,
 ];
 
 /// Splits the part of an address after `usb:` into the key of the driver and its selector, with the families
@@ -292,6 +298,7 @@ mod tests {
                 "rtlusb:",
                 "hackrf:",
                 "sdrplay:",
+                "usrp:",
             ]
         );
     }

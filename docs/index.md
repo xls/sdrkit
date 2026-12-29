@@ -550,6 +550,7 @@ Each page lists the settings, results, events and commands of one stack or one d
 | [RTL-SDR dongle (USB)](drivers/rtlusb.md) | `rtlusb` | An RTL2832U dongle (RTL-SDR) on a USB port of this computer. |
 | [HackRF](drivers/hackrf.md) | `hackrf` | A HackRF One, HackRF Pro, Jawbreaker or rad1o on a USB port of this computer. It transmits. |
 | [SDRplay RSPduo (USB)](drivers/sdrplay.md) | `sdrplay` | An SDRplay RSPduo on a USB port of this computer. sdrkit loads the firmware of its maker when the radio opens. |
+| [Ettus USRP B200 family (USB)](drivers/usrp.md) | `usrp` | An Ettus USRP B200, B210, B200mini or B205mini on a USB port of this computer. Experimental: receive on one channel, never run on a radio. |
 <!-- generated: end -->
 
 [Packaging on Windows and Linux](packaging.md): build the tools and the C library, lay out an archive and check it.

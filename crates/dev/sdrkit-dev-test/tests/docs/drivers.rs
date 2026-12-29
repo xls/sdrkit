@@ -113,6 +113,11 @@ const FACTS: &[Facts] = &[
         connects: "An SDRplay RSPduo on a USB port of this computer. sdrkit loads the firmware of its maker when the radio opens.",
         example: "usb:sdrplay:",
     },
+    Facts {
+        key: "usrp",
+        connects: "An Ettus USRP B200, B210, B200mini or B205mini on a USB port of this computer. Experimental: receive on one channel, never run on a radio.",
+        example: "usb:usrp:",
+    },
 ];
 
 /// The keys of the drivers that have facts. The test makes sure that this list and the registry agree.

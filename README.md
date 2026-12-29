@@ -86,6 +86,7 @@ which radios can transmit.
 | RTL-SDR dongle on a USB port of this computer | `usb:rtl:<selector>` |
 | HackRF on a USB port of this computer | `usb:hackrf:<selector>` |
 | SDRplay RSPduo on a USB port of this computer | `usb:sdrplay:<selector>` |
+| Ettus USRP B200, B210 and minis on a USB port of this computer (experimental) | `usb:usrp:<selector>` |
 | PlutoSDR, ANTSDR and other radios with an IIO network daemon | `iiod:<host>` |
 | RTL-SDR through `rtl_tcp` | `rtl_tcp:<host>:<port>` |
 | SDRplay RSP through `rsp_tcp` or SDRconnect | `rsp_tcp:<host>:<port>`, `sdrconnect:<host>:<port>` |

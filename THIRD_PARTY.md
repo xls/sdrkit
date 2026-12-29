@@ -156,3 +156,41 @@ SOFTWARE.
 The file is the property of SDRplay Limited and is not under the MIT licence of sdrkit. SDRplay Limited permits its
 distribution in this repository and in programs built from it, to load it into an RSPduo. The file is not changed. The
 notice is `crates/drivers/sdrkit-driver-sdrplay/firmware/NOTICE.md`.
+
+## Analog Devices no-OS, AD9361 driver (crates/drivers/sdrkit-driver-usrp/src/chip_tables.rs: the RF synthesizer table and the receive gain tables; crates/drivers/sdrkit-driver-usrp/src/chip.rs: the receive register sequences of the chip)
+
+Taken from drivers/rf-transceiver/ad9361/ad9361.c and ad9361.h of github.com/analogdevicesinc/no-OS, commit
+88588ae60c0235321549ff9a18dafcd03e6ba6bb, and the default parameters of projects/ad9361/src/main.c.
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2014-2026 Analog Devices, Inc. (ad9361.c, ad9361.h)
+Copyright (c) 2013-2026 Analog Devices, Inc. (projects/ad9361/src/main.c)
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```

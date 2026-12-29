@@ -15,6 +15,7 @@ A USB radio has the address `usb:<family>:<selector>`:
 | `usb:rtl:` | The first RTL2832U dongle that is free. |
 | `usb:hackrf:` | The first HackRF that is free. |
 | `usb:sdrplay:` | The first SDRplay RSPduo that is free. |
+| `usb:usrp:` | The first USRP B200, B210 or mini that is free. |
 | `usb:rtl:<serial>` | The device with this serial number. A HackRF also takes the last digits of its serial number. |
 | `usb:rtl:#<n>` | The n-th device of its family in the order of the bus, counted from 0. |
 | `usb:rtl:@<bus>-<port path>` | The device at this USB port, for example `usb:rtl:@1-2.3`. |
@@ -29,6 +30,17 @@ The firmware is a file of SDRplay Limited that sdrkit carries with its permissio
 
 The setting `firmware` of the radio names another file in the storage folder, for a build without the file. sdrkit
 checks the size and the SHA-256 of every file before it sends it, and refuses a file that is not the firmware.
+
+### The images of a USRP B200, B210 or mini
+
+A USRP needs two files of its maker that sdrkit does not carry: the firmware of its USB controller and the FPGA image
+of the model. Put them in the storage folder and name them in the settings `firmware` and `fpga_image` of the radio:
+
+```sh
+sdrkit run fm --source usb:usrp: --freq 104.9 --set radio.firmware=usrp_b200_fw.hex --set radio.fpga_image=usrp_b210_fpga.bin
+```
+
+The driver is experimental: it receives on one channel, does not transmit, and never ran on a radio.
 
 ### The table of devices
 
