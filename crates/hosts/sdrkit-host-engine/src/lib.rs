@@ -18,6 +18,7 @@ mod gain;
 mod graph_net;
 mod hop;
 mod host;
+mod listen;
 mod mix;
 mod owners;
 mod published;
@@ -47,6 +48,10 @@ pub use engine_owner::{
 pub use error::{EngineError, ImportError, RestoreItem};
 pub use host::{
     memory_facilities, system_clock, system_facilities, system_random, DirStorage, StdNet,
+};
+pub use listen::{
+    ListenMode, LISTEN_DECAY_MS, LISTEN_FLOOR_DB, LISTEN_HIGH_HZ, LISTEN_LOW_HZ, LISTEN_MODE,
+    LISTEN_NOTE_MS,
 };
 pub use devices::{
     DeviceArrivedEvent, DeviceLeftEvent, DeviceRow, DeviceState, DriverAvailability, DEVICES,
@@ -1665,8 +1670,8 @@ impl Engine {
     }
 
     /// Copies the newest spectrum frame of session `id` into `out`, if a frame came since the last call. The session requests
-    /// a spectrum with its setting [`SPECTRUM`]. The frame is made once from the input's stream for every session that
-    /// requests the same spectrum.
+    /// a spectrum with its setting [`SPECTRUM`], and with its setting `listen_mode` on `probe`. The frame is made once from
+    /// the input's stream for every session that requests the same spectrum.
     ///
     /// # Errors
     ///
