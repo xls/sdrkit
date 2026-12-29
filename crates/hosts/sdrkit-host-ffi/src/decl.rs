@@ -205,7 +205,7 @@ fn hold(e: &Entry, family: Family) -> Result<Held, Error> {
             .map(|f| Held::Record(Arc::clone(f)))
             .ok_or(Error::NoSuchId),
         Family::RadioOpen(address) => {
-            let (driver, at) = split_address(address);
+            let (driver, at) = split_address(address, e.host.engine.usb_families());
             Ok(Held::Schema(e.host.engine.radio_schema(driver, at)?))
         }
     }

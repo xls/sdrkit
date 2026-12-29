@@ -8,6 +8,7 @@ use crate::reflect;
 use crate::sound::{Sound, SoundTo};
 use crate::text::{self, Bare};
 use sdrkit_core::{Owner, Record, StackDescriptor, Value, Values};
+use sdrkit_host_engine::UsbFamily;
 use sdrkit_host_engine::{Engine, Input, OwnerRef, SessionState, TapId, DROPPED, SAMPLES, STATE};
 use serde_json::json;
 use std::fmt::Write as _;
@@ -31,9 +32,10 @@ pub struct Source {
 }
 
 impl Source {
-    /// Reads `text`: `synth` (the test signal of stack `stack`), `synth:<stack>`, `file:<path>`, or `<driver>:<address>`.
-    pub fn parse(text: &str, stack: &str) -> Source {
-        let (driver, rest) = sdrkit_host_engine::split_address(text);
+    /// Reads `text`: `synth` (the test signal of stack `stack`), `synth:<stack>`, `file:<path>`, or `<driver>:<address>`,
+    /// with the families of USB radios `families` for `usb:<family>:<selector>`.
+    pub fn parse(text: &str, stack: &str, families: &[UsbFamily]) -> Source {
+        let (driver, rest) = sdrkit_host_engine::split_address(text, families);
         let mut s = Source {
             driver: driver.to_owned(),
             address: rest.to_owned(),

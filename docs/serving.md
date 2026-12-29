@@ -14,11 +14,25 @@ A USB radio has the address `usb:<family>:<selector>`:
 |---|---|
 | `usb:rtl:` | The first RTL2832U dongle that is free. |
 | `usb:hackrf:` | The first HackRF that is free. |
+| `usb:sdrplay:` | The first SDRplay RSPduo that is free. |
 | `usb:rtl:<serial>` | The device with this serial number. A HackRF also takes the last digits of its serial number. |
 | `usb:rtl:#<n>` | The n-th device of its family in the order of the bus, counted from 0. |
 | `usb:rtl:@<bus>-<port path>` | The device at this USB port, for example `usb:rtl:@1-2.3`. |
 
 The addresses `rtlusb:<selector>` and `hackrf:<selector>` name the same radios by the key of their driver.
+
+### The firmware of an SDRplay RSPduo
+
+An RSPduo that was just plugged in has no firmware. sdrkit sends it when the radio is opened, never when it is listed.
+The firmware is a file of the maker of the radio and is not part of sdrkit. Put the file in the storage folder and name
+it in the setting `firmware` of the radio:
+
+```sh
+sdrkit run fm --source usb:sdrplay: --freq 104.9 --set radio.firmware=rspduo-firmware.bin
+```
+
+sdrkit checks the size and the SHA-256 of the file before it sends it, and refuses another file. The message of a
+refusal names both. A radio that has its firmware already needs no file.
 
 ### The table of devices
 

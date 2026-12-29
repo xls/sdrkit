@@ -11,6 +11,7 @@ use crate::{radio_key, RadioId, Shared};
 use sdrkit_core::interface::{EventKind, Fields, Table};
 use sdrkit_driver_core::{DriverError, Unavailable};
 use sdrkit_driver_registry::{usb_family, usb_radio, UsbRadio};
+use sdrkit_driver_usb::UsbFamily;
 use sdrkit_driver_usb::{Availability, UsbBus, UsbEvent, UsbId, UsbWatch};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -119,8 +120,12 @@ pub struct DriverAvailability {
 }
 
 /// The availability of the driver kind `driver` on `bus`: a kind of USB radio is as available as the bus.
-pub(crate) fn availability(driver: &str, bus: &dyn UsbBus) -> DriverAvailability {
-    let why = match (usb_family(driver), bus.availability()) {
+pub(crate) fn availability(
+    driver: &str,
+    bus: &dyn UsbBus,
+    families: &[UsbFamily],
+) -> DriverAvailability {
+    let why = match (usb_family(driver, families), bus.availability()) {
         (Some(_), Availability::Unavailable(u)) => {
             <Unavailable as sdrkit_core::Choice>::from_key(u.key())
         }
@@ -179,7 +184,7 @@ fn failed_state(e: &DriverError) -> Option<DeviceState> {
 }
 
 /// The devices of `bus` that a driver takes, in the order of the bus.
-fn list(bus: &dyn UsbBus) -> Vec<Listed> {
+fn list(bus: &dyn UsbBus, families: &[UsbFamily]) -> Vec<Listed> {
     let all = bus.devices().unwrap_or_default();
     all.iter()
         .filter_map(|d| {
@@ -190,7 +195,7 @@ fn list(bus: &dyn UsbBus) -> Vec<Listed> {
                 blocked: d
                     .blocked
                     .and_then(|u| <Unavailable as sdrkit_core::Choice>::from_key(u.key())),
-                radio: usb_radio(d, &all)?,
+                radio: usb_radio(d, &all, families)?,
             })
         })
         .collect()
@@ -314,7 +319,7 @@ impl Shared {
         let mut left = Vec::new();
         if changed {
             st.last_list = Some(std::time::Instant::now());
-            let new = list(self.usb.as_ref());
+            let new = list(self.usb.as_ref(), &self.usb_families);
             let old = std::mem::take(&mut st.listed);
             for d in &old {
                 if !new.iter().any(|n| n.id == d.id) {
@@ -384,10 +389,10 @@ impl Shared {
     /// (`@<bus>-<port path>`). Empty for a kind that is no USB radio, a bus that
     /// lists nothing, and a selector that names no listed device; the driver then reads the selector itself.
     pub(crate) fn usb_candidates(&self, driver: &str, selector: &str) -> Vec<Picked> {
-        let Some(family) = usb_family(driver) else {
+        let Some(family) = usb_family(driver, &self.usb_families) else {
             return Vec::new();
         };
-        let all: Vec<Listed> = list(self.usb.as_ref())
+        let all: Vec<Listed> = list(self.usb.as_ref(), &self.usb_families)
             .into_iter()
             .filter(|d| d.radio.family.driver == family.driver)
             .collect();

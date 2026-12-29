@@ -288,6 +288,8 @@ pub(crate) struct Sources<'a> {
     pub(crate) components: &'a Registry,
     /// The USB bus: a kind of USB radio is as available as the bus.
     pub(crate) usb: &'a dyn sdrkit_driver_usb::UsbBus,
+    /// The families of the USB radios.
+    pub(crate) usb_families: &'a [sdrkit_driver_usb::UsbFamily],
 }
 
 /// Writes a plain demodulation to the listen columns of a row: no values for none, and no pitch but for CW.
@@ -305,6 +307,7 @@ pub(crate) fn fill(p: &mut Published, sources: &Sources<'_>) {
         drivers,
         components,
         usb,
+        usb_families,
     } = *sources;
     for s in stacks {
         let t = &s.tuning;
@@ -380,7 +383,7 @@ pub(crate) fn fill(p: &mut Published, sources: &Sources<'_>) {
                 &TX_MAX_RATE_HZ,
                 tx_max.filter(|hz| *hz > 0.0 && *hz < f64::MAX),
             );
-            sdrkit_core::interface::Fields::write(&crate::devices::availability(d.key, usb), &mut r);
+            sdrkit_core::interface::Fields::write(&crate::devices::availability(d.key, usb, usb_families), &mut r);
         }
     }
     for c in components.descriptors() {

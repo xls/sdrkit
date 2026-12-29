@@ -1,0 +1,27 @@
+[package]
+name = "sdrkit-example-driver"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "A driver of a USB radio that lives outside sdrkit, and the sdrkit program with that driver added"
+
+# The program keeps the package name as its file name, so that it does not replace the `sdrkit` program of the
+# workspace in the shared build folder.
+
+[dependencies]
+sdrkit-core = { path = "../../crates/framework/sdrkit-core" }
+sdrkit-graph = { path = "../../crates/framework/sdrkit-graph" }
+sdrkit-driver-core = { path = "../../crates/drivers/sdrkit-driver-core" }
+# The USB bus, with the bus of the system for the program.
+sdrkit-driver-usb = { path = "../../crates/drivers/sdrkit-driver-usb", features = ["nusb"] }
+# The command line, which takes the added drivers.
+sdrkit-host-cli = { path = "../../crates/hosts/sdrkit-host-cli" }
+
+[dev-dependencies]
+# The scripted USB bus.
+sdrkit-driver-usb = { path = "../../crates/drivers/sdrkit-driver-usb", features = ["nusb", "fake"] }
+sdrkit-host-engine = { path = "../../crates/hosts/sdrkit-host-engine" }
+# A stack to run on the toy radio.
+sdrkit-stack-fm = { path = "../../crates/stacks/sdrkit-stack-fm" }

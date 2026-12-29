@@ -99,6 +99,8 @@ use sdrkit_core::{
 };
 use sdrkit_driver_core::synth::{values_where, GeneratorFactory, Made, SignalInputs};
 use sdrkit_driver_core::{DriverKind, Opens};
+pub use sdrkit_driver_usb::UsbFamily;
+pub use sdrkit_driver_registry::USB_FAMILIES;
 use sdrkit_graph::components::MakeGenerator;
 use sdrkit_graph::{
     Description, Format, Graph, GraphError, GraphPlan, Kind, Registry, RunContext, SampleType,
@@ -115,28 +117,48 @@ use streams::Streams;
 
 /// Splits a radio address into the driver key and the driver's own address: `rtl_tcp:10.0.0.5:1234` returns
 /// (`rtl_tcp`, `10.0.0.5:1234`). The URL form `rtl_tcp://10.0.0.5:1234` returns the same. A text with no colon returns
-/// (`address`, `""`). The scheme `usb:` names a family of USB radios and a selector of one device:
+/// (`address`, `""`). The scheme `usb:` names a family of USB radios of `families` and a selector of one device:
 /// `usb:rtl:<selector>` returns the key of the driver of the dongles, `usb:hackrf:<selector>` that of the HackRF.
+/// `families` is [`Engine::usb_families`] of an engine, or [`USB_FAMILIES`] for the families of sdrkit alone.
 ///
 /// ```
-/// use sdrkit_host_engine::split_address;
-/// assert_eq!(split_address("iiod:192.0.2.1"), ("iiod", "192.0.2.1"));
-/// assert_eq!(split_address("iiod://192.0.2.1:30431"), ("iiod", "192.0.2.1:30431"));
-/// assert_eq!(split_address("synth"), ("synth", ""));
-/// assert_eq!(split_address("usb:rtl:00000001"), ("rtlusb", "00000001"));
-/// assert_eq!(split_address("usb:hackrf:"), ("hackrf", ""));
-/// assert_eq!(split_address("usb:rtl:@1-2.3"), ("rtlusb", "@1-2.3"));
+/// use sdrkit_host_engine::{split_address, USB_FAMILIES};
+/// assert_eq!(split_address("iiod:192.0.2.1", &USB_FAMILIES), ("iiod", "192.0.2.1"));
+/// assert_eq!(split_address("iiod://192.0.2.1:30431", &USB_FAMILIES), ("iiod", "192.0.2.1:30431"));
+/// assert_eq!(split_address("synth", &USB_FAMILIES), ("synth", ""));
+/// assert_eq!(split_address("usb:rtl:00000001", &USB_FAMILIES), ("rtlusb", "00000001"));
+/// assert_eq!(split_address("usb:hackrf:", &USB_FAMILIES), ("hackrf", ""));
+/// assert_eq!(split_address("usb:rtl:@1-2.3", &USB_FAMILIES), ("rtlusb", "@1-2.3"));
 /// ```
-pub fn split_address(address: &str) -> (&str, &str) {
+pub fn split_address<'a>(address: &'a str, families: &[UsbFamily]) -> (&'a str, &'a str) {
     let address = address.trim();
     let (driver, rest) = address.split_once(':').unwrap_or((address, ""));
     let rest = rest.strip_prefix("//").unwrap_or(rest);
     if driver == "usb" {
-        if let Some(family) = sdrkit_driver_registry::split_usb(rest) {
+        if let Some(family) = sdrkit_driver_registry::split_usb(rest, families) {
             return family;
         }
     }
     (driver, rest)
+}
+
+/// The drivers that a host adds to the drivers of sdrkit ([`Engine::with_drivers`]).
+#[derive(Default)]
+pub struct Outside {
+    /// The drivers, each with a key that no other driver has.
+    pub drivers: Vec<Box<dyn sdrkit_driver_core::SourceDriver>>,
+    /// The family of each driver of USB radios among them: the engine lists the attached devices that the family
+    /// takes in its table `devices` and reads the address `usb:<family>:<selector>`.
+    pub usb_families: Vec<UsbFamily>,
+}
+
+impl std::fmt::Debug for Outside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Outside")
+            .field("drivers", &self.drivers.len())
+            .field("usb_families", &self.usb_families.len())
+            .finish()
+    }
 }
 
 /// What a host passes to the engine when it makes it.
@@ -175,6 +197,8 @@ pub(crate) struct Shared {
     net: Arc<dyn Transport>,
     /// The USB bus of the host.
     usb: Arc<dyn sdrkit_driver_usb::UsbBus>,
+    /// The families of the USB radios: those of sdrkit, then those of the host.
+    usb_families: Vec<UsbFamily>,
     /// The attached USB devices, as of the last tick.
     usb_state: Mutex<devices::UsbState>,
     shares: Mutex<Slots<share::Share>>,
@@ -1048,6 +1072,22 @@ impl Engine {
         setup: Setup,
         usb: Arc<dyn sdrkit_driver_usb::UsbBus>,
     ) -> Result<Engine, EngineError> {
+        Engine::with_drivers(setup, usb, Outside::default())
+    }
+
+    /// As [`Engine::with_usb`], with the drivers of `outside` after the drivers of sdrkit. This is how a program adds
+    /// a driver that another repository keeps: it makes the driver on the facilities, the network and the bus that it
+    /// gives to the engine, and names the family of a driver of USB radios.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::new`], and [`EngineError::DriverNotAdded`] for a driver whose key another driver has, and for a
+    /// family whose word another family has or whose driver is not among the drivers.
+    pub fn with_drivers(
+        setup: Setup,
+        usb: Arc<dyn sdrkit_driver_usb::UsbBus>,
+        outside: Outside,
+    ) -> Result<Engine, EngineError> {
         let f = &setup.facilities;
         let gen_stacks = setup.stacks.clone();
         let signal_station = Arc::new(Mutex::new(sdrkit_core::Station::default()));
@@ -1074,6 +1114,36 @@ impl Engine {
             f.clock.clone(),
             Arc::clone(&usb),
         );
+        let mut drivers = drivers;
+        let mut usb_families = sdrkit_driver_registry::USB_FAMILIES.to_vec();
+        for d in outside.drivers {
+            let key = d.descriptor().key;
+            if drivers.iter().any(|x| x.descriptor().key == key) {
+                return Err(EngineError::DriverNotAdded {
+                    key: key.to_owned(),
+                    why: "another driver has this key",
+                });
+            }
+            drivers.push(d);
+        }
+        for f in outside.usb_families {
+            let why = if usb_families.iter().any(|x| x.family == f.family) {
+                Some("another family of USB radios has this word")
+            } else if usb_families.iter().any(|x| x.driver == f.driver) {
+                Some("its driver has a family of USB radios already")
+            } else if !drivers.iter().any(|x| x.descriptor().key == f.driver) {
+                Some("no driver has the key that the family names")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return Err(EngineError::DriverNotAdded {
+                    key: f.family.to_owned(),
+                    why,
+                });
+            }
+            usb_families.push(f);
+        }
         let descriptors: Vec<_> = drivers.iter().map(|d| d.descriptor()).collect();
         let adapters: Arc<dyn AdapterCatalog> = setup.components.catalog().clone();
         let mut decls: Vec<EventDecl> = sdrkit_driver_core::RADIO_EVENTS
@@ -1135,6 +1205,7 @@ impl Engine {
                     drivers: &descriptors,
                     components: &setup.components,
                     usb: usb.as_ref(),
+                    usb_families: &usb_families,
                 },
                 weak.clone(),
                 Arc::clone(&transmit_allowed),
@@ -1156,6 +1227,7 @@ impl Engine {
             facilities: setup.facilities,
             net: Arc::clone(&setup.transport),
             usb,
+            usb_families,
             usb_state: Mutex::default(),
             shares: Mutex::default(),
             graph_net: Arc::new(graph_net::GraphNet(setup.transport)),
@@ -1226,6 +1298,12 @@ impl Engine {
             shared,
             control: Some(control),
         })
+    }
+
+    /// The families of the USB radios of the engine: those of sdrkit, then those that the host added. For
+    /// [`split_address`].
+    pub fn usb_families(&self) -> &[UsbFamily] {
+        &self.shared.usb_families
     }
 
     /// The catalog of every event kind in the engine. An event that leaves the engine carries its id here.
@@ -2483,7 +2561,7 @@ impl Shared {
         values: &Values,
     ) -> Result<RadioId, EngineError> {
         // A kind of USB radio on a bus that reaches no device: the open says why, whatever the driver.
-        if let Some(why) = devices::availability(driver, self.usb.as_ref()).unavailable_why {
+        if let Some(why) = devices::availability(driver, self.usb.as_ref(), &self.usb_families).unavailable_why {
             return Err(EngineError::Driver(
                 sdrkit_driver_core::DriverError::Unavailable { why },
             ));

@@ -256,7 +256,11 @@ pub fn serve(
         .map(|c| choice(c, "--format"))
         .transpose()?;
     let stack = s.stack.as_deref().map(live::stack).transpose()?;
-    let source = Source::parse(&s.source, stack.map_or("", |d| d.id));
+    let source = Source::parse(
+        &s.source,
+        stack.map_or("", |d| d.id),
+        engine.usb_families(),
+    );
     let live = match stack {
         Some(desc) => Some(live::start(engine, &source, desc, &s.tune, None, out)?),
         None => None,
@@ -729,7 +733,7 @@ fn live_screen(
 /// What `usb record` does.
 #[derive(Clone, Debug)]
 pub struct UsbRecord {
-    /// The source: `usb:rtl:<selector>` or `usb:hackrf:<selector>`.
+    /// The source: `usb:rtl:<selector>`, `usb:hackrf:<selector>` or `usb:sdrplay:<selector>`.
     pub source: String,
     /// The file that gets the script.
     pub out: std::path::PathBuf,
@@ -751,7 +755,7 @@ pub fn usb_record(
     out: &mut Out,
     stop: &dyn Fn() -> bool,
 ) -> Result<(), CliError> {
-    let source = Source::parse(&r.source, "");
+    let source = Source::parse(&r.source, "", engine.usb_families());
     let radio = open_radio(engine, &source, &r.tune)?;
     let t0 = Instant::now();
     while !stop() && t0.elapsed().as_secs_f64() < r.seconds {

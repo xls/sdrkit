@@ -813,6 +813,7 @@ mod tests {
         let engine = crate::host::engine(
             std::sync::Arc::new(MemStorage::new()),
             std::sync::Arc::new(sdrkit_driver_usb::NoUsb),
+            &crate::Drivers::default(),
         )
         .unwrap();
         let d = live::stack("ptt_log").unwrap();

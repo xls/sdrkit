@@ -85,6 +85,7 @@ which radios can transmit.
 |---|---|
 | RTL-SDR dongle on a USB port of this computer | `usb:rtl:<selector>` |
 | HackRF on a USB port of this computer | `usb:hackrf:<selector>` |
+| SDRplay RSPduo on a USB port of this computer | `usb:sdrplay:<selector>` |
 | PlutoSDR, ANTSDR and other radios with an IIO network daemon | `iiod:<host>` |
 | RTL-SDR through `rtl_tcp` | `rtl_tcp:<host>:<port>` |
 | SDRplay RSP through `rsp_tcp` or SDRconnect | `rsp_tcp:<host>:<port>`, `sdrconnect:<host>:<port>` |
@@ -446,6 +447,7 @@ the repository: see [docs/testing.md](docs/testing.md).
   each system.
 - [docs/serving.md](docs/serving.md): USB radios, their setup on each system, and the share that serves a radio to the
   network.
+- [docs/outside-drivers.md](docs/outside-drivers.md): how a program adds a driver that another repository keeps.
 - [docs/benchmarks.md](docs/benchmarks.md): the benchmarks. [docs/schema/](docs/schema): the JSON Schema of the plan
   files.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to add to the project. [THIRD_PARTY.md](THIRD_PARTY.md): the licences of

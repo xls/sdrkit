@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*/sdrkit-*", "examples/rust"]
+members = ["crates/*/sdrkit-*", "examples/rust", "examples/driver"]
 
 [workspace.package]
 edition = "2021"

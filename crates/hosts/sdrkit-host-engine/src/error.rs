@@ -41,6 +41,15 @@ pub enum EngineError {
         /// The requested key.
         key: String,
     },
+    /// A driver that the host gave has the key of another driver, or a family of USB radios that the host gave has the
+    /// family word of another family or names a driver that the engine does not have.
+    #[error("the driver `{key}` cannot be added: {why}")]
+    DriverNotAdded {
+        /// The key of the driver, or the family word.
+        key: String,
+        /// Why.
+        why: &'static str,
+    },
     /// The radio refused or failed.
     #[error(transparent)]
     Driver(#[from] DriverError),

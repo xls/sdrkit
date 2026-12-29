@@ -23,7 +23,7 @@ use host::Mounted;
 use live::{Regional, Source, Tune, Watch};
 use out::Out;
 use sdrkit_core::Storage;
-use sdrkit_driver_usb::UsbBus;
+use sdrkit_driver_usb::{UsbBus, UsbFamily};
 use sdrkit_host_engine::{DirStorage, Engine, EngineError, OwnerRef};
 use sound::SoundTo;
 use std::ffi::OsString;
@@ -156,7 +156,7 @@ enum UsbAction {
     /// Open a USB radio, let it stream, and write every USB exchange as a script file: the control transfers in
     /// order and the bulk data cut short. A script replays on a bus without hardware, for a test or a problem report.
     Record {
-        /// The source: usb:rtl:<selector> or usb:hackrf:<selector>.
+        /// The source: usb:rtl:<selector>, usb:hackrf:<selector> or usb:sdrplay:<selector>.
         source: String,
         /// The script file to write.
         #[arg(long, value_name = "FILE")]
@@ -212,8 +212,8 @@ enum Command {
     /// Serve the samples of a source to network clients over rtl_tcp and SoapyRemote, until Ctrl-C. Without
     /// `--rtl-tcp` and `--soapy` it listens for rtl_tcp on port 1234 of every interface.
     Serve {
-        /// The source, as <driver>:<address>: usb:rtl:<selector>, usb:hackrf:<selector>, rtl_tcp:<host:port>,
-        /// synth:<stack>, or any driver that `sdrkit drivers` lists.
+        /// The source, as <driver>:<address>: usb:rtl:<selector>, usb:hackrf:<selector>, usb:sdrplay:<selector>,
+        /// rtl_tcp:<host:port>, synth:<stack>, or any driver that `sdrkit drivers` lists.
         source: String,
         /// Listen for rtl_tcp clients at [host:]port. Without a host: every interface.
         #[arg(long, value_name = "[HOST:]PORT")]
@@ -487,6 +487,95 @@ pub fn run_on(
     io: Io,
     usb: Arc<dyn UsbBus>,
 ) -> u8 {
+    run_with(args, storage, io, usb, &Drivers::default())
+}
+
+/// The drivers that a program adds to the drivers of sdrkit ([`run_with`]).
+pub struct Drivers {
+    /// Makes the drivers on the facilities, the network and the USB bus of the engine. Each key is one that no other
+    /// driver has.
+    pub make: Box<MakeDrivers>,
+    /// The family of each driver of USB radios among them, for the address `usb:<family>:<selector>` and the list of
+    /// the attached devices.
+    pub usb_families: Vec<UsbFamily>,
+}
+
+/// What makes the drivers of a [`Drivers`].
+pub type MakeDrivers = dyn Fn(
+    &sdrkit_core::Facilities,
+    &Arc<dyn sdrkit_core::Transport>,
+    &Arc<dyn UsbBus>,
+) -> Vec<Box<dyn sdrkit_driver_core::SourceDriver>>;
+
+impl Default for Drivers {
+    fn default() -> Self {
+        Drivers {
+            make: Box::new(|_, _, _| Vec::new()),
+            usb_families: Vec::new(),
+        }
+    }
+}
+
+/// The USB bus of a run and the drivers that the program adds.
+struct Radios<'a> {
+    bus: Arc<dyn UsbBus>,
+    more: &'a Drivers,
+}
+
+impl Radios<'_> {
+    /// The families of USB radios of the run: those of sdrkit, then those of the program.
+    fn families(&self) -> Vec<UsbFamily> {
+        let mut f = sdrkit_host_engine::USB_FAMILIES.to_vec();
+        f.extend(self.more.usb_families.iter().copied());
+        f
+    }
+}
+
+/// The whole program: the command line of the process on the standard streams and the USB bus of the system, with
+/// Ctrl-C and the console lines of `run`, and with the drivers of `more` beside the drivers of sdrkit. Returns the exit
+/// code. The `main` of a program that adds a driver is this call.
+pub fn main_with(more: &Drivers) -> std::process::ExitCode {
+    use std::io::{BufRead, IsTerminal};
+    if let Err(e) = ctrlc::set_handler(request_stop) {
+        eprintln!("Ctrl-C will not stop a live command cleanly: {e}");
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("sdrkit-console".into())
+        .spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    let lines = reader.is_ok().then_some(rx);
+    let redraw = std::io::stderr().is_terminal();
+    let code = run_with(
+        std::env::args_os(),
+        None,
+        Io {
+            out: &mut std::io::stdout().lock(),
+            err: &mut std::io::stderr(),
+            redraw,
+            lines,
+        },
+        sdrkit_driver_usb::platform_bus(),
+        more,
+    );
+    std::process::ExitCode::from(code)
+}
+
+/// As [`run_on`], with the drivers of `more` beside the drivers of sdrkit. A program of another repository that keeps a
+/// driver is this call in its `main`: every command then knows the driver, its settings and its addresses.
+pub fn run_with(
+    args: impl IntoIterator<Item = OsString>,
+    storage: Option<Arc<dyn Storage>>,
+    io: Io,
+    usb: Arc<dyn UsbBus>,
+    more: &Drivers,
+) -> u8 {
+    let usb = Radios { bus: usb, more };
     let cli = match Cli::try_parse_from(args) {
         Ok(c) => c,
         Err(e) => {
@@ -564,7 +653,7 @@ fn make_engine(
     folder: Option<PathBuf>,
     mount: Option<&PathBuf>,
     slot: &mut Option<Arc<Engine>>,
-    usb: &Arc<dyn UsbBus>,
+    usb: &Radios,
 ) -> Result<(Arc<Engine>, Arc<dyn Storage>), CliError> {
     let main: Arc<dyn Storage> = match storage {
         Some(s) => s,
@@ -574,7 +663,7 @@ fn make_engine(
         Some(m) => Arc::new(Mounted::new(Arc::clone(&main), m)?),
         None => Arc::clone(&main),
     };
-    let engine = host::engine(st, Arc::clone(usb))?;
+    let engine = host::engine(st, Arc::clone(&usb.bus), usb.more)?;
     *slot = Some(Arc::clone(&engine));
     Ok((engine, main))
 }
@@ -643,7 +732,7 @@ fn sound_of(json: bool, given: Option<SoundTo>) -> SoundTo {
 fn command(
     cli: Cli,
     storage: Option<Arc<dyn Storage>>,
-    usb: Arc<dyn UsbBus>,
+    usb: Radios,
     slot: &mut Option<Arc<Engine>>,
     out: &mut Out,
     lines: Option<&Receiver<String>>,
@@ -662,7 +751,8 @@ fn command(
     let city = cli.city.as_deref();
     let folder = cli.storage;
     let stop = stopping;
-    let source_of = |tune: &TuneArgs, stack: &str| Source::parse(&tune.source, stack);
+    let families = usb.families();
+    let source_of = |tune: &TuneArgs, stack: &str| Source::parse(&tune.source, stack, &families);
     match cli.command {
         Command::Vectors { action } => match action {
             VectorsAction::List { filter } => checks::vectors(filter.as_deref(), false, out),
@@ -827,7 +917,8 @@ fn command(
                 },
                 seconds,
             };
-            let mount = Source::parse(&s.source, s.stack.as_deref().unwrap_or("")).mount;
+            let mount =
+                Source::parse(&s.source, s.stack.as_deref().unwrap_or(""), &families).mount;
             let (engine, _) = make_engine(storage, folder, mount.as_ref(), slot, &usb)?;
             serve::serve(&engine, &s, out, &stop)
         }
@@ -845,10 +936,13 @@ fn command(
         } => {
             // The engine works on a bus that writes down every exchange with the device.
             let recorder = sdrkit_driver_usb::RecordingUsb::new(
-                usb,
+                usb.bus,
                 sdrkit_driver_usb::RecordOptions::default(),
             );
-            let bus: Arc<dyn UsbBus> = Arc::new(recorder.clone());
+            let bus = Radios {
+                bus: Arc::new(recorder.clone()),
+                more: usb.more,
+            };
             let (engine, _) = make_engine(storage, folder, None, slot, &bus)?;
             let r = serve::UsbRecord {
                 source,

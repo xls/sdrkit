@@ -24,7 +24,7 @@ pub fn all(
     usb: Arc<dyn UsbBus>,
 ) -> Vec<Box<dyn SourceDriver>> {
     let t = &transport;
-    let mut v = sdrkit_driver_core::drivers(generator, storage, t.clone());
+    let mut v = sdrkit_driver_core::drivers(generator, Arc::clone(&storage), t.clone());
     v.push(Box::new(sdrkit_driver_spyserver::SpyServerDriver::new(
         t.clone(),
     )));
@@ -50,55 +50,76 @@ pub fn all(
     v.push(Box::new(sdrkit_driver_rtlusb::RtlUsbDriver::new(
         usb.clone(),
     )));
-    v.push(Box::new(sdrkit_driver_hackrf::HackrfDriver::new(usb)));
+    v.push(Box::new(sdrkit_driver_hackrf::HackrfDriver::new(
+        usb.clone(),
+    )));
+    // The firmware of the radio is a file that the user names in the setting `firmware`.
+    v.push(Box::new(
+        sdrkit_driver_sdrplay::SdrplayDriver::new(usb, None).with_storage(storage),
+    ));
     v
 }
 
-/// A family of USB radios: the word after `usb:` in an address, and the key of the driver that takes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UsbFamily {
-    /// The family word of the address `usb:<family>:<selector>`.
-    pub family: &'static str,
-    /// The key of the driver kind.
-    pub driver: &'static str,
-    /// The driver takes the last digits of a serial number as a selector.
-    pub serial_suffix: bool,
+pub use sdrkit_driver_usb::UsbFamily;
+
+fn rtl_claims(info: &UsbDeviceInfo, all: &[UsbDeviceInfo]) -> Option<String> {
+    use sdrkit_driver_rtlusb::ids::is_rtl;
+    if !is_rtl(info.vendor_id, info.product_id) {
+        return None;
+    }
+    let dongles: Vec<UsbDeviceInfo> = all
+        .iter()
+        .filter(|d| is_rtl(d.vendor_id, d.product_id))
+        .cloned()
+        .collect();
+    Some(sdrkit_driver_rtlusb::address_of(info, &dongles))
 }
 
-/// The families of USB radios, in the order of [`all`].
-pub const USB_FAMILIES: [UsbFamily; 2] = [
+fn hackrf_claims(info: &UsbDeviceInfo, _: &[UsbDeviceInfo]) -> Option<String> {
+    sdrkit_driver_hackrf::is_hackrf(info)
+        .then(|| sdrkit_driver_hackrf::Selector::pinned(info).address())
+}
+
+/// The families of the USB radios of [`all`], in its order. A host with a driver of USB radios of its own adds the
+/// family of that driver to these.
+pub const USB_FAMILIES: [UsbFamily; 3] = [
     UsbFamily {
         family: "rtl",
         driver: sdrkit_driver_rtlusb::KEY,
         serial_suffix: false,
+        name: "RTL-SDR dongle",
+        claims: rtl_claims,
     },
     UsbFamily {
         family: "hackrf",
         driver: "hackrf",
         serial_suffix: true,
+        name: "HackRF",
+        claims: hackrf_claims,
     },
+    sdrkit_driver_sdrplay::FAMILY,
 ];
 
-/// Splits the part of an address after `usb:` into the key of the driver and its selector: `rtl:0001` returns
-/// (`rtlusb`, `0001`). `None` for a family that is not in [`USB_FAMILIES`].
-pub fn split_usb(rest: &str) -> Option<(&'static str, &str)> {
+/// Splits the part of an address after `usb:` into the key of the driver and its selector, with the families
+/// `families`: `rtl:0001` returns (`rtlusb`, `0001`). `None` for a family that is not in `families`.
+pub fn split_usb<'a>(rest: &'a str, families: &[UsbFamily]) -> Option<(&'static str, &'a str)> {
     let (family, selector) = rest.split_once(':').unwrap_or((rest, ""));
-    USB_FAMILIES
+    families
         .iter()
         .find(|f| f.family == family)
         .map(|f| (f.driver, selector))
 }
 
-/// The family of the driver kind `driver`, if it is a kind of USB radio.
-pub fn usb_family(driver: &str) -> Option<&'static UsbFamily> {
-    USB_FAMILIES.iter().find(|f| f.driver == driver)
+/// The family of the driver kind `driver` in `families`, if it is a kind of USB radio.
+pub fn usb_family(driver: &str, families: &[UsbFamily]) -> Option<UsbFamily> {
+    families.iter().find(|f| f.driver == driver).copied()
 }
 
-/// An attached USB device that a driver of [`all`] takes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An attached USB device that a driver takes.
+#[derive(Clone, Debug)]
 pub struct UsbRadio {
     /// Its family.
-    pub family: &'static UsbFamily,
+    pub family: UsbFamily,
     /// The address that opens it and finds it again after a re-plug: `usb:<family>:<serial>`, or
     /// `usb:<family>:@<bus>-<port path>` for a device without a serial number of its own.
     pub address: String,
@@ -108,30 +129,16 @@ pub struct UsbRadio {
     pub name: String,
 }
 
-/// The radio that the attached device `info` is, among the devices `all` of its bus. `None` for a device that no driver
-/// of USB radios takes. The call reads only the listing; it opens no device.
-pub fn usb_radio(info: &UsbDeviceInfo, all: &[UsbDeviceInfo]) -> Option<UsbRadio> {
-    let rtl = sdrkit_driver_rtlusb::ids::is_rtl(info.vendor_id, info.product_id);
-    let (family, address, fallback) = if rtl {
-        let dongles: Vec<UsbDeviceInfo> = all
-            .iter()
-            .filter(|d| sdrkit_driver_rtlusb::ids::is_rtl(d.vendor_id, d.product_id))
-            .cloned()
-            .collect();
-        (
-            &USB_FAMILIES[0],
-            sdrkit_driver_rtlusb::address_of(info, &dongles),
-            "RTL-SDR dongle",
-        )
-    } else if sdrkit_driver_hackrf::is_hackrf(info) {
-        (
-            &USB_FAMILIES[1],
-            sdrkit_driver_hackrf::Selector::pinned(info).address(),
-            "HackRF",
-        )
-    } else {
-        return None;
-    };
+/// The radio that the attached device `info` is, among the devices `all` of its bus: the first family of `families`
+/// that takes it. `None` for a device that no family takes. The call reads only the listing; it opens no device.
+pub fn usb_radio(
+    info: &UsbDeviceInfo,
+    all: &[UsbDeviceInfo],
+    families: &[UsbFamily],
+) -> Option<UsbRadio> {
+    let (family, address) = families
+        .iter()
+        .find_map(|f| (f.claims)(info, all).map(|a| (*f, a)))?;
     // Each driver writes its address with its own key before the selector.
     let selector = address
         .strip_prefix(family.driver)
@@ -141,7 +148,7 @@ pub fn usb_radio(info: &UsbDeviceInfo, all: &[UsbDeviceInfo]) -> Option<UsbRadio
     let name = match (info.manufacturer.as_deref(), info.product.as_deref()) {
         (Some(m), Some(p)) if !m.is_empty() && !p.is_empty() => format!("{m} {p}"),
         (_, Some(p)) if !p.is_empty() => p.to_owned(),
-        _ => fallback.to_owned(),
+        _ => family.name.to_owned(),
     };
     Some(UsbRadio {
         family,
@@ -284,6 +291,7 @@ mod tests {
                 "sdrconnect:192.0.2.1:5454",
                 "rtlusb:",
                 "hackrf:",
+                "sdrplay:",
             ]
         );
     }
@@ -318,7 +326,7 @@ mod tests {
         let mut opened = 0;
         for driver in list {
             let key = driver.descriptor().key;
-            if usb_family(key).is_none() {
+            if usb_family(key, &USB_FAMILIES).is_none() {
                 continue;
             }
             let kind = DriverKind::new(driver);
@@ -341,12 +349,12 @@ mod tests {
 
     #[test]
     fn a_usb_address_names_its_family_and_an_attached_device_its_driver() {
-        assert_eq!(split_usb("rtl:0001"), Some(("rtlusb", "0001")));
-        assert_eq!(split_usb("hackrf:@1-2.3"), Some(("hackrf", "@1-2.3")));
-        assert_eq!(split_usb("rtl"), Some(("rtlusb", "")));
-        assert_eq!(split_usb("other:1"), None);
-        assert_eq!(usb_family("hackrf").map(|f| f.family), Some("hackrf"));
-        assert_eq!(usb_family("rtl_tcp"), None);
+        assert_eq!(split_usb("rtl:0001", &USB_FAMILIES), Some(("rtlusb", "0001")));
+        assert_eq!(split_usb("hackrf:@1-2.3", &USB_FAMILIES), Some(("hackrf", "@1-2.3")));
+        assert_eq!(split_usb("rtl", &USB_FAMILIES), Some(("rtlusb", "")));
+        assert_eq!(split_usb("other:1", &USB_FAMILIES), None);
+        assert_eq!(usb_family("hackrf", &USB_FAMILIES).map(|f| f.family), Some("hackrf"));
+        assert!(usb_family("rtl_tcp", &USB_FAMILIES).is_none());
         let bus = sdrkit_driver_usb::FakeUsb::from_text(
             "sdrkit-usb 1\n\
              device 1 0bda:2838 bus=\"1\" ports=3 manufacturer=\"Maker\" product=\"Dongle\" serial=\"0001\"\n\
@@ -357,7 +365,7 @@ mod tests {
         )
         .unwrap();
         let listed = sdrkit_driver_usb::UsbBus::devices(&bus).unwrap();
-        let radios: Vec<_> = listed.iter().map(|d| usb_radio(d, &listed)).collect();
+        let radios: Vec<_> = listed.iter().map(|d| usb_radio(d, &listed, &USB_FAMILIES)).collect();
         let text: Vec<_> = radios
             .iter()
             .map(|r| r.as_ref().map(|r| (r.address.as_str(), r.name.as_str())))
@@ -377,7 +385,7 @@ mod tests {
         let r = radios[0].as_ref().unwrap();
         let rest = r.address.strip_prefix("usb:").unwrap();
         assert_eq!(
-            split_usb(rest),
+            split_usb(rest, &USB_FAMILIES),
             Some((r.family.driver, r.selector.as_str()))
         );
         // Listing opened nothing.

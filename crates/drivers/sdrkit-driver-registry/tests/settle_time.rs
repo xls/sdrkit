@@ -94,7 +94,7 @@ fn measure_the_start_and_the_settle_time_of_a_radio() {
     let rate = mhz("SDRKIT_RATE").unwrap_or(2.4e6);
     let gain = env("SDRKIT_GAIN").and_then(|s| s.parse::<f64>().ok());
     let key = match address.strip_prefix("usb:") {
-        Some(rest) => sdrkit_driver_registry::split_usb(rest).expect("a USB family").0,
+        Some(rest) => sdrkit_driver_registry::split_usb(rest, &sdrkit_driver_registry::USB_FAMILIES).expect("a USB family").0,
         None => address.split(':').next().unwrap(),
     }
     .to_string();

@@ -405,6 +405,11 @@ pub(crate) fn engine<'a>(e: &'a EngineError, d: &mut ErrorDetail, names: &mut Na
             SDRKIT_E_NO_SUCH_KEY
         }
         EngineError::BadKey(_) => SDRKIT_E_BAD_KEY,
+        // The C interface adds no driver, so the engine does not make this error here.
+        EngineError::DriverNotAdded { key, .. } => {
+            names[3] = key;
+            SDRKIT_E_BAD_KEY
+        }
         EngineError::Driver(e) => driver(e, d),
         EngineError::Config(e) => config(e, d, names),
         EngineError::Graph(e) => graph(e, d, names),

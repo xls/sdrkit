@@ -181,7 +181,7 @@ fn a_scripted_dongle_runs_the_fm_stack_through_usb_rtl() {
             None
         )]
     );
-    let (driver, selector) = split_address("usb:rtl:");
+    let (driver, selector) = split_address("usb:rtl:", e.usb_families());
     assert_eq!((driver, selector), ("rtlusb", ""));
     let kind = e.find("driver.rtlusb").unwrap();
     let radio = e.open_radio(driver, selector, &defaults(&e, kind)).unwrap();
@@ -312,7 +312,7 @@ fn a_usb_radio_that_cannot_be_reached_says_why() {
         (Some(Value::Bool(true)), None)
     );
     for address in ["usb:hackrf:", "usb:rtl:", "usb:rtl:0001"] {
-        let (driver, selector) = split_address(address);
+        let (driver, selector) = split_address(address, e.usb_families());
         let kind = e.find(&format!("driver.{driver}")).unwrap();
         match e.open_radio(driver, selector, &defaults(&e, kind)) {
             Err(EngineError::Driver(DriverError::Unavailable { why })) => {

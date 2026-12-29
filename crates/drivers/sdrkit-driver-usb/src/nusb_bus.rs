@@ -420,6 +420,25 @@ impl UsbDevice for NusbDevice {
         Ok(())
     }
 
+    fn set_alternate(&mut self, interface: u8, alt: u8, _timeout: Duration) -> Result<(), UsbError> {
+        let i = self
+            .claimed
+            .iter()
+            .find(|i| i.interface_number() == interface)
+            .ok_or_else(|| UsbError::Other(format!("interface {interface} is not claimed")))?;
+        // The system refuses while an endpoint of the interface is in use. A stream that was just dropped gives
+        // its endpoint back a moment later, so a refusal is tried again for a short time.
+        let end = std::time::Instant::now() + Duration::from_millis(500);
+        loop {
+            match i.set_alt_setting(alt).wait() {
+                Err(e) if e.kind() == ErrorKind::Busy && std::time::Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                r => return r.map_err(dev_err),
+            }
+        }
+    }
+
     /// nusb 0.2 returns each control reply in a vector of its own; the bytes are copied into `buf`.
     fn control_in(
         &mut self,

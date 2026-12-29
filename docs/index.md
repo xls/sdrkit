@@ -549,8 +549,11 @@ Each page lists the settings, results, events and commands of one stack or one d
 | [SDRplay radio (SDRconnect)](drivers/sdrconnect.md) | `sdrconnect` | SDRconnect, the receiver program of SDRplay, through its WebSocket interface. |
 | [RTL-SDR dongle (USB)](drivers/rtlusb.md) | `rtlusb` | An RTL2832U dongle (RTL-SDR) on a USB port of this computer. |
 | [HackRF](drivers/hackrf.md) | `hackrf` | A HackRF One, HackRF Pro, Jawbreaker or rad1o on a USB port of this computer. It transmits. |
+| [SDRplay RSPduo (USB)](drivers/sdrplay.md) | `sdrplay` | An SDRplay RSPduo on a USB port of this computer. It needs the firmware file of its maker. |
 <!-- generated: end -->
 
 [Packaging on Windows and Linux](packaging.md): build the tools and the C library, lay out an archive and check it.
 
 [USB radios and serving a radio to the network](serving.md): the addresses of USB radios, the setup on Windows and Linux, and the share that serves a radio over rtl_tcp and SoapyRemote.
+
+[A driver that sdrkit does not keep](outside-drivers.md): how a program adds a driver from another repository, with an example.

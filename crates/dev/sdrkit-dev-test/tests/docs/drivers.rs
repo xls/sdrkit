@@ -108,6 +108,11 @@ const FACTS: &[Facts] = &[
         connects: "A HackRF One, HackRF Pro, Jawbreaker or rad1o on a USB port of this computer. It transmits.",
         example: "usb:hackrf:",
     },
+    Facts {
+        key: "sdrplay",
+        connects: "An SDRplay RSPduo on a USB port of this computer. It needs the firmware file of its maker.",
+        example: "usb:sdrplay:",
+    },
 ];
 
 /// The keys of the drivers that have facts. The test makes sure that this list and the registry agree.

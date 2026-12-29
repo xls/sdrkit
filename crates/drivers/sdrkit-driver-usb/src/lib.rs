@@ -106,6 +106,24 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UsbId(pub u64);
 
+/// A family of USB radios: what a driver of USB radios tells a host, so that the host lists its devices and reads its
+/// addresses. A host keeps one per driver of USB radios.
+#[derive(Clone, Copy, Debug)]
+pub struct UsbFamily {
+    /// The family word of the address `usb:<family>:<selector>`.
+    pub family: &'static str,
+    /// The key of the driver kind.
+    pub driver: &'static str,
+    /// The driver takes the last digits of a serial number as a selector.
+    pub serial_suffix: bool,
+    /// A name for a device that gives no product string.
+    pub name: &'static str,
+    /// Whether the driver takes the attached device (first argument) among the devices of its bus (second argument):
+    /// the address that the driver opens it with, `<driver key>:<selector>`, or `None` for a device of another kind.
+    /// The call reads only the listing; it opens no device.
+    pub claims: fn(&UsbDeviceInfo, &[UsbDeviceInfo]) -> Option<String>,
+}
+
 /// An attached device as the bus lists it. Listing does no I/O on the device: the strings are those the system
 /// keeps, and some systems keep none (Windows keeps no manufacturer).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,6 +346,23 @@ pub trait UsbDevice: Send {
     /// [`UsbError::KernelDriver`] if a driver of the system holds it, [`UsbError::Busy`] if another program does,
     /// [`UsbError::NeedsWinUsb`], [`UsbError::Unplugged`].
     fn claim(&mut self, interface: u8) -> Result<(), UsbError>;
+
+    /// Selects alternate setting `alt` of the claimed interface `interface`. On the bus of the system the system does
+    /// it, so that the endpoints of the setting can be opened; a scripted device sees the standard SET_INTERFACE
+    /// request (request type 0x01, request 0x0B, value `alt`, index `interface`), which is what the default sends.
+    ///
+    /// # Errors
+    ///
+    /// What the device returns, and an error for an interface that is not claimed.
+    fn set_alternate(&mut self, interface: u8, alt: u8, timeout: Duration) -> Result<(), UsbError> {
+        let setup = Setup {
+            request_type: 0x01,
+            request: 0x0b,
+            value: u16::from(alt),
+            index: u16::from(interface),
+        };
+        self.control_out(setup, &[], timeout)
+    }
 
     /// A control IN transfer of `buf.len()` bytes at most; returns the count the device sent.
     ///

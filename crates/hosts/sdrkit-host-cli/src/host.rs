@@ -7,8 +7,8 @@ use sdrkit_core::{
 };
 use sdrkit_graph::ComponentHandle;
 use sdrkit_host_engine::{
-    system_clock, system_random, DirStorage, Engine, EngineError, OwnerRef, RadioId, SessionId,
-    Setup, StdNet,
+    system_clock, system_random, DirStorage, Engine, EngineError, Outside, OwnerRef, RadioId,
+    SessionId, Setup, StdNet,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -19,15 +19,16 @@ const SETTINGS: &str = "settings.bin";
 /// The folder of the storage under which [`Mounted`] shows a folder of the computer.
 pub const OUTSIDE: &str = "outside";
 
-/// Makes the engine with every stack, component kind and driver, on `storage` and the USB bus `usb`, and applies the
-/// saved settings.
+/// Makes the engine with every stack, component kind and driver, and the drivers of `more`, on `storage` and the USB
+/// bus `usb`, and applies the saved settings.
 ///
 /// # Errors
 ///
-/// What [`Engine::with_usb`] returns, and [`CliError::Engine`] if the saved settings do not apply.
+/// What [`Engine::with_drivers`] returns, and [`CliError::Engine`] if the saved settings do not apply.
 pub fn engine(
     storage: Arc<dyn Storage>,
     usb: Arc<dyn sdrkit_driver_usb::UsbBus>,
+    more: &crate::Drivers,
 ) -> Result<Arc<Engine>, CliError> {
     let facilities = Facilities {
         storage: Arc::clone(&storage),
@@ -36,15 +37,21 @@ pub fn engine(
         codecs: Arc::new(sdrkit_host_catalog::codecs()),
     };
     let components = sdrkit_host_catalog::registry(&facilities);
-    let engine = Engine::with_usb(
+    let transport: Arc<dyn sdrkit_core::Transport> = Arc::new(StdNet);
+    let outside = Outside {
+        drivers: (more.make)(&facilities, &transport, &usb),
+        usb_families: more.usb_families.clone(),
+    };
+    let engine = Engine::with_drivers(
         Setup {
             facilities,
-            transport: Arc::new(StdNet),
+            transport,
             stacks: sdrkit_host_catalog::all(),
             families: sdrkit_host_catalog::families(),
             components,
         },
         usb,
+        outside,
     )?;
     let path = settings_path()?;
     match storage.read(&path) {

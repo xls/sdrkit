@@ -222,6 +222,24 @@ impl UsbDevice for RecDevice {
         r
     }
 
+    /// Written down as the SET_INTERFACE request that a scripted device sees.
+    fn set_alternate(&mut self, interface: u8, alt: u8, timeout: Duration) -> Result<(), UsbError> {
+        let r = self.inner.set_alternate(interface, alt, timeout);
+        let setup = Setup {
+            request_type: 0x01,
+            request: 0x0b,
+            value: u16::from(alt),
+            index: u16::from(interface),
+        };
+        self.rec.step(Step::ControlOut {
+            device: self.info().id,
+            setup: setup.output(),
+            data: Vec::new(),
+            reply: r.clone(),
+        });
+        r
+    }
+
     fn control_out(
         &mut self,
         setup: Setup,

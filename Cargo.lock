@@ -2051,6 +2051,7 @@ dependencies = [
  "sdrkit-driver-rsptcp",
  "sdrkit-driver-rtlusb",
  "sdrkit-driver-sdrconnect",
+ "sdrkit-driver-sdrplay",
  "sdrkit-driver-sdrpp",
  "sdrkit-driver-soapyremote",
  "sdrkit-driver-spyserver",
@@ -2091,6 +2092,18 @@ dependencies = [
  "sdrkit-graph",
  "serde",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "sdrkit-driver-sdrplay"
+version = "0.5.0"
+dependencies = [
+ "sdrkit-core",
+ "sdrkit-driver-core",
+ "sdrkit-driver-usb",
+ "sdrkit-graph",
+ "sha2",
  "thiserror",
 ]
 
@@ -2144,6 +2157,19 @@ dependencies = [
  "nusb",
  "sdrkit-util-bits",
  "thiserror",
+]
+
+[[package]]
+name = "sdrkit-example-driver"
+version = "0.1.0"
+dependencies = [
+ "sdrkit-core",
+ "sdrkit-driver-core",
+ "sdrkit-driver-usb",
+ "sdrkit-graph",
+ "sdrkit-host-cli",
+ "sdrkit-host-engine",
+ "sdrkit-stack-fm",
 ]
 
 [[package]]

@@ -503,7 +503,7 @@ pub unsafe extern "C" fn sdrkit_radio_open(
     };
     run(engine, |e| {
         let (address, settings, out) = (address?, settings?, out?);
-        let (driver, at) = split_address(address);
+        let (driver, at) = split_address(address, e.host.engine.usb_families());
         let schema = e.host.engine.radio_schema(driver, at)?;
         // SAFETY: the caller's contract on the views of `settings`.
         let values = unsafe { schema_values(&schema, settings)? };
