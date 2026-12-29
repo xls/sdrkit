@@ -595,3 +595,28 @@ fn listen_pitch_endpoints_must_keep_low_below_high() {
     assert!(matches!(value("listen_low_hz"), Value::Hz(x) if (x - 1000.0).abs() < 1e-9));
     assert!(matches!(value("listen_high_hz"), Value::Hz(x) if (x - 8000.0).abs() < 1e-9));
 }
+
+#[test]
+fn saved_pitch_endpoints_above_the_present_ones_are_taken() {
+    let (e, s) = tone_session();
+    let session = OwnerRef::Session(s);
+    let hz = |key: &str| -> f64 {
+        let id = e.owner(session, |o| o.schema().id(key)).unwrap().unwrap();
+        match e
+            .owner(session, |o| o.values().and_then(|v| v.value(id)).cloned())
+            .unwrap()
+            .unwrap()
+        {
+            Value::Hz(x) => x,
+            v => panic!("{v:?}"),
+        }
+    };
+    e.set(session, "listen_high_hz", Value::Hz(8000.0)).unwrap();
+    e.set(session, "listen_low_hz", Value::Hz(3000.0)).unwrap();
+    let blob = e.export_settings().unwrap();
+    e.set(session, "listen_low_hz", Value::Hz(200.0)).unwrap();
+    e.set(session, "listen_high_hz", Value::Hz(2000.0)).unwrap();
+    // The low end of the blob lies above the present high end: it is applied after the high end of the blob.
+    e.import_settings(&blob).unwrap();
+    assert_eq!((hz("listen_low_hz"), hz("listen_high_hz")), (3000.0, 8000.0));
+}

@@ -10,7 +10,7 @@ use crate::session::{By, Session};
 use crate::settings_blob::{self, BlobError, Stored};
 use crate::{EngineError, Input, OwnerRef, RadioId, SessionId, Shared, TRANSMIT_ALLOWED, TUNED};
 use sdrkit_core::settings::ValuesError;
-use sdrkit_core::{owner, Owner, Schema, SettingId, StateBlob, Value, ValueKind, Values};
+use sdrkit_core::{owner, Owner, Schema, SettingError, SettingId, StateBlob, Value, ValueKind, Values};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
 use std::collections::BTreeMap;
@@ -104,16 +104,30 @@ pub(crate) fn import(sh: &Shared, bytes: &[u8]) -> Result<(), EngineError> {
     }
     for (r, key, changes) in planned {
         sh.owner(r, |o| {
-            changes.iter().try_for_each(|(id, v)| {
-                owner::apply(o, *id, v).map_err(|error| ImportError::Apply {
-                    owner: key.clone(),
-                    text: owner::setting_error_text(o.schema(), "setting", &error),
-                    error,
-                })
-            })
+            // A value that conflicts with the present value of another setting is applied again after the others:
+            // the blob may hold the value of that other setting too.
+            let mut later = Vec::new();
+            for (id, v) in &changes {
+                match owner::apply(o, *id, v) {
+                    Err(SettingError::Conflict { .. }) => later.push((id, v)),
+                    r => r.map_err(|error| apply_error(o, &key, error))?,
+                }
+            }
+            later
+                .into_iter()
+                .try_for_each(|(id, v)| owner::apply(o, *id, v).map_err(|error| apply_error(o, &key, error)))
         })??;
     }
     Ok(())
+}
+
+/// The error of an import for a value that `o` (owner key `key`) refused.
+fn apply_error(o: &dyn Owner, key: &str, error: SettingError) -> ImportError {
+    ImportError::Apply {
+        owner: key.to_owned(),
+        text: owner::setting_error_text(o.schema(), "setting", &error),
+        error,
+    }
 }
 
 /// The new values of the settings that a blob changes for one owner.

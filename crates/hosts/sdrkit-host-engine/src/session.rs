@@ -2413,6 +2413,8 @@ pub(crate) fn run(
                     .write_audio_layout(p.samples, p.rate_hz, p.channels, p.layout);
             }
             run.mixer.step(&link.streams);
+        } else {
+            run.mixer.skip();
         }
         pending.append(&mut out.media);
         link.streams.offer_media(&mut pending);
@@ -2501,7 +2503,6 @@ pub(crate) fn run(
                 link.streams
                     .write_audio_layout(p.samples, p.rate_hz, p.channels, p.layout);
             }
-            run.mixer.step(&link.streams);
         }
         pending.append(&mut out.media);
         link.streams.offer_media(&mut pending);

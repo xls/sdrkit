@@ -126,6 +126,16 @@ impl Mixer {
         self.scratch.resize(STEP, 0.0);
     }
 
+    /// Takes the audio that waits in each channel and drops it. A mix that does not sound stays at the newest audio of its
+    /// channels, so it does not play old audio when it sounds again.
+    pub(crate) fn skip(&mut self) {
+        for i in &mut self.inputs {
+            let _ = i
+                .streams
+                .read_audio(&mut i.at, &mut i.runs, &mut self.scratch);
+        }
+    }
+
     /// Takes the audio that waits in each channel and writes the stereo sum into `out`. The rate of the first channel that
     /// had audio is the rate of the mix; the audio of a channel at another rate is resampled to it. While a channel is solo,
     /// only the solo channels sound.
@@ -218,6 +228,26 @@ mod tests {
         gb.set(1.0, 0.0, false, true);
         let sum = mixed(vec![MixIn::new(a, ga), MixIn::new(b, gb)]);
         assert_eq!((sum[0], sum[1]), (0.5, 0.5), "only the solo channel sounds");
+    }
+
+    #[test]
+    fn a_skipped_mix_does_not_play_the_audio_it_skipped() {
+        let out = Streams::new(4096, 1);
+        let (a, ga) = channel(0.25, 1);
+        let mut m = Mixer::default();
+        m.set(vec![MixIn::new(Arc::clone(&a), ga)]);
+        m.skip();
+        m.step(&out);
+        let mut buf = vec![0.0; 4096];
+        let (mut at, mut runs) = (0, Default::default());
+        assert!(
+            out.read_audio(&mut at, &mut runs, &mut buf).is_none(),
+            "the audio that was skipped is not in the mix"
+        );
+        a.write_audio(&[0.5; 10], 8e3, 1);
+        m.step(&out);
+        let r = out.read_audio(&mut at, &mut runs, &mut buf).expect("the mix gives the new audio");
+        assert_eq!((r.frames, buf[0]), (10, 0.5));
     }
 
     #[test]
