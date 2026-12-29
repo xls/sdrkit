@@ -949,7 +949,11 @@ fn advert(p: &BlePacket<'_>, time_s: f64) -> Option<Advert> {
 impl Decoder for AdvDecoder {
     type Input = Complex32;
     fn name(&self) -> &'static str {
-        "wlan.ble_adv"
+        if self.wide {
+            "wlan.ble_wide"
+        } else {
+            "wlan.ble_adv"
+        }
     }
     fn outputs(&self) -> Vec<Port> {
         vec![
