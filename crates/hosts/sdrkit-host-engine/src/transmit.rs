@@ -670,7 +670,12 @@ impl TxSide {
             .ok_or(Refusal::Open(DriverError::CannotTransmit))?;
         let s = tx.stats();
         self.underruns = (s.underruns, s.underrun_samples);
-        tx.arm().map_err(Refusal::Arm)?;
+        // A transmitter that does not start is closed: the next burst opens the transmitter of the radio again, which
+        // mends a transmitter that belongs to a radio that was lost and opened again.
+        if let Err(e) = tx.arm() {
+            self.broken();
+            return Err(Refusal::Arm(e));
+        }
         match due {
             Some(utc) => self.fill_to(utc, rate_hz),
             None => Ok(()),
@@ -710,7 +715,13 @@ impl TxSide {
                 .set(TxSetting::Frequency.id(), &Value::Hz(centre_hz))
                 .and_then(|()| values.set(TxSetting::Rate.id(), &Value::Hz(rate_hz)))
                 .map_err(|e| Refusal::fit(Some(&values), &e))?;
-            tx.configure(&values).map_err(Refusal::Configure)?;
+            if let Err(e) = tx.configure(&values) {
+                // A value that the radio refuses is no fault of the transmitter; any other failure closes it.
+                if !matches!(e, DriverError::Refused { .. } | DriverError::Setting(_)) {
+                    self.broken();
+                }
+                return Err(Refusal::Configure(e));
+            }
             self.configured = Some((seq, rate_hz, centre_hz));
         }
         Ok(())
@@ -982,6 +993,8 @@ mod tests {
         armed_at: Vec<u64>,
         /// The time from a push to the antenna.
         latency: Duration,
+        /// The transmitter does not start.
+        dead: bool,
     }
 
     /// A transmitter that keeps what it is given and loses samples as [`Air`] says.
@@ -999,6 +1012,9 @@ mod tests {
         }
         fn arm(&mut self) -> Result<(), DriverError> {
             let mut a = lock(&self.air);
+            if a.dead {
+                return Err(DriverError::Busy);
+            }
             a.bursts.push(Vec::new());
             a.armed = true;
             if let Some(now) = a.radio.as_ref().map(|(c, _)| c.load(Ordering::Acquire)) {
@@ -1271,6 +1287,18 @@ mod tests {
         assert_eq!(b.told()[1], (true, 1, String::new()));
         assert_eq!((b.side.report.sent, b.side.report.failed), (1, 1));
         assert_eq!(b.side.report.problem, None);
+    }
+
+    #[test]
+    fn a_transmitter_that_does_not_start_is_closed_so_that_the_next_burst_opens_it_again() {
+        let mut b = bench(1 << 16, true);
+        lock(&b.air).dead = true;
+        write(&b.streams, &iq(0, 5000), true);
+        b.step();
+        let told = b.told();
+        assert_eq!((told[0].0, told[0].1), (false, 1));
+        assert!(b.on_air().is_empty());
+        assert!(b.side.tx.is_none());
     }
 
     #[test]

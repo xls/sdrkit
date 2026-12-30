@@ -28,9 +28,9 @@ the command line: the program is another package, so the driver crate does not b
 - A file that the driver needs (firmware, an image for the device) comes from the storage of the host: the function
   that makes the drivers gets the facilities, and the setting of the driver names the file in the storage. The driver
   does not read the file system itself, so it works where a program keeps its files elsewhere.
-- A radio that transmits keeps its transmitter usable when the radio is lost and opened again. The engine opens a
-  transmitter again only after a write to it failed; a transmitter that refuses to start is not opened again in that
-  session.
+- A radio that transmits gives a usable transmitter each time the engine asks for one. The engine closes a
+  transmitter that does not start, or whose write failed, and asks the radio for a new one at the next burst; that is
+  also how a transmitter comes back after the radio was lost and opened again.
 - A driver never keys a transmitter by itself. The engine opens and starts a transmitter only while its setting
   `transmit_allowed` is on.
 
